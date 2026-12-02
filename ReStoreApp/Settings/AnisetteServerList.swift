@@ -237,6 +237,7 @@ final class AnisetteViewModel: ObservableObject {
 struct AnisetteServersView: View {
     @Environment(\.presentationMode) var presentationMode
     @StateObject private var viewModel = AnisetteViewModel()
+    @AppStorage(#keyPath(UserDefaults.useOnDeviceAnisette)) private var useOnDeviceAnisette = true
     @State private var selectedServerURL: String = ""
     @State private var showingFileImporter = false
     @State private var showingShareSheet = false
@@ -264,6 +265,22 @@ struct AnisetteServersView: View {
 
     var body: some View {
         List {
+            Section {
+                if useOnDeviceAnisette {
+                    Label("On-device mode is active", systemImage: "iphone")
+                } else {
+                    Label("Remote-server mode is active", systemImage: "network")
+                }
+            } header: {
+                Text("Anisette Mode")
+            } footer: {
+                if useOnDeviceAnisette {
+                    Text("Server selections are saved but won’t be used in on-device mode. To switch modes, go to Settings → Advanced Settings → User Customizations → On-Device Anisette. Switching signs you out and restarts ReStore.")
+                } else {
+                    Text("ReStore uses the remote-server settings below. You can change modes in Settings → Advanced Settings → User Customizations → On-Device Anisette.")
+                }
+            }
+
             // Section 1: Server Selection
             Section {
                 if viewModel.items.isEmpty || viewModel.errorMessage != nil {
