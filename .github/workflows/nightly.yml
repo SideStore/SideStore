@@ -13,6 +13,11 @@ on:
   schedule:
     - cron: "0 0 * * *"
   workflow_dispatch:
+    inputs:
+      publish:
+        description: "Update the public nightly release (develop only)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ${{ github.ref }}
@@ -60,6 +65,11 @@ jobs:
             } && echo true || echo false
           )
           echo "should_skip=$SHOULD_SKIP" >> $GITHUB_OUTPUT
+
+      - name: Explain skipped build
+        if: steps.build_gate.outputs.should_skip == 'true'
+        run: |
+          echo "No new commits detected. Build and tests were not run." >> "$GITHUB_STEP_SUMMARY"
 
       - run: brew install ldid xcbeautify
         if: steps.build_gate.outputs.should_skip != 'true'
@@ -227,7 +237,10 @@ jobs:
           path: ReStore.dSYMs.zip
 
       - name: Generate Metadata
-        if: steps.build_gate.outputs.should_skip != 'true'
+        if: >
+          steps.build_gate.outputs.should_skip != 'true' &&
+          github.ref == 'refs/heads/develop' &&
+          (github.event_name != 'workflow_dispatch' || inputs.publish)
         run: |
           python3 scripts/ci/workflow.py dump-project-settings
           PRODUCT_NAME=$(python3 scripts/ci/workflow.py read-product-name)
@@ -247,7 +260,10 @@ jobs:
       # upload release to GH
       # --------------------------------------------------
       - name: Upload Release
-        if: steps.build_gate.outputs.should_skip != 'true'
+        if: >
+          steps.build_gate.outputs.should_skip != 'true' &&
+          github.ref == 'refs/heads/develop' &&
+          (github.event_name != 'workflow_dispatch' || inputs.publish)
         run: |
           python3 scripts/ci/workflow.py upload-release \
             "$RELEASE_NAME" \
