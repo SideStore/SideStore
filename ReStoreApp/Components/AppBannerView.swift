@@ -56,7 +56,9 @@ class AppBannerView: NibView
         set { self.accessibilityView?.accessibilityTraits = newValue }
     }
     
-    var style: Style = .app
+    var style: Style = .app {
+        didSet { self.update() }
+    }
     
     private var originalTintColor: UIColor?
     
@@ -90,6 +92,88 @@ class AppBannerView: NibView
         self.initialize()
     }
     
+    #if os(iOS)
+    override func makeContentView() -> UIView?
+    {
+        let surface = UIView()
+        let background = UIVisualEffectView(effect: nil)
+        let icon = AppIconImageView(style: .icon)
+        let sourceIcon = AppIconImageView(style: .circular)
+        let iconSlot = UIView()
+        let title = UILabel()
+        let subtitle = UILabel()
+        let action = PillButton(frame: .zero)
+        let actionLabel = UILabel()
+        let beta = UILabel()
+        let identity = UIStackView(arrangedSubviews: [title, subtitle, beta])
+        let controls = UIStackView(arrangedSubviews: [actionLabel, action])
+        let row = UIStackView(arrangedSubviews: [iconSlot, identity, controls])
+
+        backgroundEffectView = background
+        vibrancyView = UIVisualEffectView(effect: nil)
+        iconImageView = icon
+        sourceIconImageView = sourceIcon
+        titleLabel = title
+        subtitleLabel = subtitle
+        button = action
+        buttonLabel = actionLabel
+        betaBadgeView = beta
+        stackView = row
+        accessibilityView = identity
+
+        title.font = .preferredFont(forTextStyle: .headline)
+        subtitle.font = .preferredFont(forTextStyle: .subheadline)
+        actionLabel.font = .preferredFont(forTextStyle: .caption2)
+        actionLabel.textAlignment = .center
+        beta.text = NSLocalizedString("BETA", comment: "Beta app label")
+        beta.font = .preferredFont(forTextStyle: .caption2)
+        beta.textColor = ReStoreBrand.cobalt
+        [title, subtitle, actionLabel, beta].forEach { $0.adjustsFontForContentSizeCategory = true }
+        identity.axis = .vertical
+        identity.spacing = 2
+        identity.isAccessibilityElement = true
+        controls.axis = .vertical
+        controls.alignment = .center
+        controls.spacing = 2
+        action.setContentCompressionResistancePriority(.required, for: .horizontal)
+        row.axis = .horizontal
+        row.alignment = .center
+        row.spacing = 12
+        row.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+        background.isUserInteractionEnabled = false
+        let layers: [UIView] = [background, row]
+        layers.forEach { element in
+            element.translatesAutoresizingMaskIntoConstraints = false
+            surface.addSubview(element)
+            NSLayoutConstraint.activate([
+                element.topAnchor.constraint(equalTo: surface.topAnchor),
+                element.bottomAnchor.constraint(equalTo: surface.bottomAnchor),
+                element.leadingAnchor.constraint(equalTo: surface.leadingAnchor),
+                element.trailingAnchor.constraint(equalTo: surface.trailingAnchor)
+            ])
+        }
+        [icon, sourceIcon].forEach {
+            $0.translatesAutoresizingMaskIntoConstraints = false
+            iconSlot.addSubview($0)
+        }
+        let iconHeight = icon.heightAnchor.constraint(equalToConstant: 54)
+        iconImageViewHeightConstraint = iconHeight
+        NSLayoutConstraint.activate([
+            iconHeight, icon.widthAnchor.constraint(equalTo: icon.heightAnchor),
+            icon.topAnchor.constraint(equalTo: iconSlot.topAnchor),
+            icon.bottomAnchor.constraint(equalTo: iconSlot.bottomAnchor),
+            icon.leadingAnchor.constraint(equalTo: iconSlot.leadingAnchor),
+            icon.trailingAnchor.constraint(equalTo: iconSlot.trailingAnchor),
+            sourceIcon.widthAnchor.constraint(equalToConstant: 17),
+            sourceIcon.heightAnchor.constraint(equalTo: sourceIcon.widthAnchor),
+            sourceIcon.trailingAnchor.constraint(equalTo: icon.trailingAnchor),
+            sourceIcon.bottomAnchor.constraint(equalTo: icon.bottomAnchor),
+            action.heightAnchor.constraint(greaterThanOrEqualToConstant: 35)
+        ])
+        return surface
+    }
+    #endif
+
     private func initialize()
     {
         self.accessibilityView.accessibilityTraits.formUnion(.button)
@@ -107,6 +191,7 @@ class AppBannerView: NibView
         
         self.stackView.isLayoutMarginsRelativeArrangement = true
         self.stackView.preservesSuperviewLayoutMargins = true
+        self.update()
     }
     
     override func tintColorDidChange()
@@ -368,8 +453,14 @@ private extension AppBannerView
 {
     func update()
     {
+        guard self.stackView != nil else { return }
         self.clipsToBounds = true
+        #if os(iOS)
+        self.layer.cornerCurve = .continuous
+        self.layer.cornerRadius = 16
+        #else
         self.layer.cornerRadius = 22
+        #endif
         
         let tintColor = self.originalTintColor ?? self.tintColor
         self.subtitleLabel.textColor = tintColor
@@ -379,15 +470,25 @@ private extension AppBannerView
         case .app:
             self.directionalLayoutMargins.trailing = self.stackView.directionalLayoutMargins.trailing
             
+            #if os(iOS)
+            self.iconImageViewHeightConstraint.constant = 54
+            self.subtitleLabel.textColor = .secondaryLabel
+            #else
             self.iconImageViewHeightConstraint.constant = 60
+            #endif
             self.iconImageView.style = .icon
             
             self.titleLabel.textColor = .label
             
             self.button.style = .pill
             
+            #if os(iOS)
+            self.backgroundEffectView.contentView.backgroundColor = nil
+            self.backgroundEffectView.backgroundColor = .secondarySystemGroupedBackground
+            #else
             self.backgroundEffectView.contentView.backgroundColor = UIColor(resource: .blurTint)
             self.backgroundEffectView.backgroundColor = tintColor
+            #endif
             
         case .source:
             self.directionalLayoutMargins.trailing = 20
@@ -395,12 +496,22 @@ private extension AppBannerView
             self.iconImageViewHeightConstraint.constant = 44
             self.iconImageView.style = .circular
             
+            #if os(iOS)
+            self.titleLabel.textColor = .label
+            self.subtitleLabel.textColor = .secondaryLabel
+            #else
             self.titleLabel.textColor = .white
+            #endif
             
             self.button.style = .custom
             
+            #if os(iOS)
+            self.backgroundEffectView.contentView.backgroundColor = .secondarySystemGroupedBackground
+            self.backgroundEffectView.backgroundColor = nil
+            #else
             self.backgroundEffectView.contentView.backgroundColor = tintColor?.adjustedForDisplay
             self.backgroundEffectView.backgroundColor = nil
+            #endif
             
             #if !os(tvOS)
             if let tintColor, tintColor.isTooBright

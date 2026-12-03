@@ -52,6 +52,10 @@ class NewsViewController: UICollectionViewController
     
     // Cache
     private var cachedCellSizes = [String: CGSize]()
+    #if os(iOS)
+    private var lastNewsWidth: CGFloat = 0
+    private var lastNewsSizeCategory: UIContentSizeCategory?
+    #endif
     private var cancellables = Set<AnyCancellable>()
     
     init?(source: Source?, coder: NSCoder)
@@ -81,7 +85,11 @@ class NewsViewController: UICollectionViewController
         
         self.collectionView.backgroundColor = .altBackground
         
+        #if os(iOS)
+        self.prototypeCell = NewsCollectionViewCell(frame: .zero)
+        #else
         self.prototypeCell = NewsCollectionViewCell.instantiate(with: NewsCollectionViewCell.nib)
+        #endif
         self.prototypeCell.contentView.translatesAutoresizingMaskIntoConstraints = false
         
         // Need to add dummy constraint + layout subviews before we can remove Interface Builder's width constraint.
@@ -98,7 +106,11 @@ class NewsViewController: UICollectionViewController
         self.collectionView.prefetchDataSource = self.dataSource
         self.dataSource.contentView = self.collectionView
         
+        #if os(iOS)
+        self.collectionView.register(NewsCollectionViewCell.self, forCellWithReuseIdentifier: CellContentGenericCellIdentifier)
+        #else
         self.collectionView.register(NewsCollectionViewCell.nib, forCellWithReuseIdentifier: CellContentGenericCellIdentifier)
+        #endif
         self.collectionView.register(AppBannerFooterView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionFooter, withReuseIdentifier: "AppBanner")
         
         #if !os(tvOS)
@@ -141,6 +153,17 @@ class NewsViewController: UICollectionViewController
     {
         super.viewWillLayoutSubviews()
         
+        #if os(iOS)
+        let sizeCategory = self.traitCollection.preferredContentSizeCategory
+        let size = self.collectionView.bounds.size
+        if size.width != self.lastNewsWidth || sizeCategory != self.lastNewsSizeCategory {
+            self.lastNewsWidth = size.width
+            self.lastNewsSizeCategory = sizeCategory
+            self.cachedCellSizes.removeAll()
+            self.collectionView.collectionViewLayout.invalidateLayout()
+        }
+        #endif
+
         if self.collectionView.contentInset.bottom != 20
         {
             // Triggers collection view update in iOS 13, which crashes if we do it in viewDidLoad()

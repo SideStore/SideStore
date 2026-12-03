@@ -21,7 +21,7 @@ open class NibView: UIView {
         initializeFromNib()
     }
     
-    private func initializeFromNib() {
+    func makeContentView() -> UIView? {
         let name = String(describing: type(of: self))
         let nibName = name.components(separatedBy: ".").last ?? name
         
@@ -31,9 +31,13 @@ open class NibView: UIView {
         guard let views = nib.instantiate(withOwner: self, options: nil) as? [UIView],
               let nibView = views.first else {
             assertionFailure("The nib for \(name) must contain a root UIView.")
-            return
+            return nil
         }
-        
+        return nibView
+    }
+
+    private func initializeFromNib() {
+        guard let nibView = makeContentView() else { return }
         self.contentView = nibView
         nibView.preservesSuperviewLayoutMargins = true
         nibView.translatesAutoresizingMaskIntoConstraints = false
