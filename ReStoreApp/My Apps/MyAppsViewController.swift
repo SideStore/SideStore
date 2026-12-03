@@ -3071,7 +3071,7 @@ private final class MyAppsRefreshSummaryHeader: UICollectionReusableView
         super.init(frame: frame)
         self.stack.axis = .vertical
         self.stack.spacing = 10
-        self.stack.backgroundColor = .secondarySystemGroupedBackground
+        self.stack.backgroundColor = ReStoreBrand.cobaltWash
         self.stack.layer.cornerRadius = 16
         self.stack.isLayoutMarginsRelativeArrangement = true
         self.stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14)
@@ -3085,6 +3085,7 @@ private final class MyAppsRefreshSummaryHeader: UICollectionReusableView
         ])
 
         self.titleLabel.text = NSLocalizedString("Refresh Status", comment: "My Apps refresh summary heading")
+        self.titleLabel.textColor = ReStoreBrand.cobalt
         self.titleLabel.accessibilityTraits.insert(.header)
         self.countsLabel.textColor = .secondaryLabel
         for label in [self.titleLabel, self.countsLabel]
@@ -3120,8 +3121,14 @@ private final class MyAppsRefreshSummaryHeader: UICollectionReusableView
         self.countsLabel.text = String(format: NSLocalizedString("Expiring within 24 hours: %ld  ·  Expired: %ld  ·  Failed: %ld", comment: "My Apps refresh summary counts"), expiringSoon, expired, failures.count)
 
         var refresh = UIButton.Configuration.filled()
+        refresh.baseBackgroundColor = ReStoreBrand.actionFill
+        refresh.baseForegroundColor = .white
         refresh.title = refreshingAll ? NSLocalizedString("Refreshing…", comment: "") : NSLocalizedString("Refresh All", comment: "")
         refresh.showsActivityIndicator = refreshingAll
+        if !refreshingAll {
+            refresh.image = UIImage(systemName: "arrow.clockwise")
+            refresh.imagePadding = 7
+        }
         self.refreshButton.configuration = refresh
         self.refreshButton.isEnabled = hasActiveApps && !refreshingAll && pending.isEmpty
 

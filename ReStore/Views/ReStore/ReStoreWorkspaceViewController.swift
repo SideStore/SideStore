@@ -3,6 +3,35 @@ import UIKit
 import SwiftUI
 
 @MainActor
+enum ReStoreBrand {
+    static let actionFill = UIColor(red: 0.14, green: 0.29, blue: 0.78, alpha: 1)
+
+    static let cobalt = UIColor { traits in
+        if traits.userInterfaceStyle == .dark {
+            return UIColor(red: 0.66, green: 0.74, blue: 1.0, alpha: 1)
+        }
+        return UIColor(red: 0.14, green: 0.29, blue: 0.78, alpha: 1)
+    }
+
+    static let cobaltWash = UIColor { traits in
+        if traits.userInterfaceStyle == .dark {
+            return UIColor(red: 0.15, green: 0.20, blue: 0.37, alpha: 1)
+        }
+        return UIColor(red: 0.90, green: 0.93, blue: 1.0, alpha: 1)
+    }
+
+    // Brand accent from the original monogram. Used against the dark hero surface.
+    static let mint = Color(red: 0.44, green: 0.94, blue: 0.85)
+    static let navy = Color(red: 0.06, green: 0.10, blue: 0.23)
+    static let deepBlue = Color(red: 0.11, green: 0.23, blue: 0.55)
+
+    static var mark: UIImage? {
+        UIImage(named: "ReStore")?.withRenderingMode(.alwaysOriginal)
+            ?? UIImage(systemName: "r.square.fill")
+    }
+}
+
+@MainActor
 final class ReStoreWorkspaceViewController: UIViewController, UITabBarDelegate {
     // The first five cases match the existing storyboard controller order.
     private enum Screen: Int {
@@ -25,7 +54,7 @@ final class ReStoreWorkspaceViewController: UIViewController, UITabBarDelegate {
             case .myApps: return NSLocalizedString("My Apps", comment: "Navigation tab")
             case .settings: return NSLocalizedString("Settings", comment: "Settings section")
             case .signing: return NSLocalizedString("Signing", comment: "Settings section")
-            case .library: return NSLocalizedString("Library", comment: "Navigation tab")
+            case .library: return NSLocalizedString("ReContainer", comment: "Navigation tab")
             }
         }
     }
@@ -46,7 +75,7 @@ final class ReStoreWorkspaceViewController: UIViewController, UITabBarDelegate {
             switch self {
             case .apps: return ("square.grid.2x2", "square.grid.2x2.fill")
             case .discover: return ("safari", "safari.fill")
-            case .library: return ("square.stack", "square.stack.fill")
+            case .library: return ("shippingbox", "shippingbox.fill")
             case .settings: return ("gearshape", "gearshape.fill")
             }
         }
@@ -54,6 +83,7 @@ final class ReStoreWorkspaceViewController: UIViewController, UITabBarDelegate {
 
     private let controllers: [UIViewController]
     private let content = UIView()
+    private let brandHeader = UIStackView()
     private let tabBar = UITabBar()
     private let tabBackground = UIView()
     private let sections = UISegmentedControl()
@@ -86,6 +116,8 @@ final class ReStoreWorkspaceViewController: UIViewController, UITabBarDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemGroupedBackground
+        view.tintColor = ReStoreBrand.cobalt
+        configureBrandHeader()
         configureTabBar()
         configureLayout()
 
@@ -122,10 +154,42 @@ final class ReStoreWorkspaceViewController: UIViewController, UITabBarDelegate {
         }
     }
 
+    private func configureBrandHeader() {
+        let mark = UIImageView(image: ReStoreBrand.mark)
+        mark.translatesAutoresizingMaskIntoConstraints = false
+        mark.contentMode = .scaleAspectFit
+        mark.layer.cornerRadius = 7
+        mark.clipsToBounds = true
+        mark.isAccessibilityElement = false
+        NSLayoutConstraint.activate([
+            mark.widthAnchor.constraint(equalToConstant: 28),
+            mark.heightAnchor.constraint(equalToConstant: 28)
+        ])
+
+        let wordmark = UILabel()
+        wordmark.text = "ReStore"
+        wordmark.font = UIFontMetrics(forTextStyle: .headline).scaledFont(
+            for: .systemFont(ofSize: 17, weight: .heavy)
+        )
+        wordmark.adjustsFontForContentSizeCategory = true
+        wordmark.textColor = ReStoreBrand.cobalt
+        wordmark.accessibilityTraits.insert(.header)
+
+        brandHeader.axis = .horizontal
+        brandHeader.alignment = .center
+        brandHeader.spacing = 9
+        brandHeader.isLayoutMarginsRelativeArrangement = true
+        brandHeader.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0)
+        brandHeader.addArrangedSubview(mark)
+        brandHeader.addArrangedSubview(wordmark)
+        brandHeader.addArrangedSubview(UIView())
+    }
+
     private func configureTabBar() {
         let appearance = UITabBarAppearance()
         appearance.configureWithOpaqueBackground()
         appearance.backgroundColor = .systemBackground
+        tabBar.tintColor = ReStoreBrand.cobalt
         tabBar.standardAppearance = appearance
         tabBar.scrollEdgeAppearance = appearance
         tabBar.items = Destination.allCases.map { tab in
@@ -136,6 +200,8 @@ final class ReStoreWorkspaceViewController: UIViewController, UITabBarDelegate {
         }
         tabBar.delegate = self
         tabBar.accessibilityIdentifier = "restore.navigation"
+        sections.selectedSegmentTintColor = ReStoreBrand.cobaltWash
+        sections.setTitleTextAttributes([.foregroundColor: ReStoreBrand.cobalt], for: .selected)
         sections.addTarget(self, action: #selector(sectionChanged), for: .valueChanged)
         sections.accessibilityIdentifier = "restore.section"
     }
@@ -143,7 +209,7 @@ final class ReStoreWorkspaceViewController: UIViewController, UITabBarDelegate {
     private func configureLayout() {
         let sectionHost = UIView()
         tabBackground.backgroundColor = .systemBackground
-        [content, sectionHost, tabBackground, tabBar].forEach {
+        [content, brandHeader, sectionHost, tabBackground, tabBar].forEach {
             $0.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview($0)
         }
@@ -155,7 +221,10 @@ final class ReStoreWorkspaceViewController: UIViewController, UITabBarDelegate {
         let safe = view.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             sectionHeight,
-            sectionHost.topAnchor.constraint(equalTo: safe.topAnchor),
+            brandHeader.topAnchor.constraint(equalTo: safe.topAnchor),
+            brandHeader.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
+            brandHeader.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
+            sectionHost.topAnchor.constraint(equalTo: brandHeader.bottomAnchor),
             sectionHost.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             sectionHost.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             sections.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
