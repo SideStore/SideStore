@@ -125,8 +125,10 @@ final class PairingFileManager: NSObject {
         
         if #available(iOS 17.4, *) {
             Self.shared.persistedActiveProtocol = .rppairing
+            Self.shared.preferredProtocol = .rppairing
         } else {
             Self.shared.persistedActiveProtocol = .lockdown
+            Self.shared.preferredProtocol = .lockdown
         }
         
         UserDefaults.standard.isPairingReset = false
