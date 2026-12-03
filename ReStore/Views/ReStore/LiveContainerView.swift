@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct LiveContainerView: View {
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @StateObject private var container = BuiltInLiveContainer()
     @State private var search = ""
     @State private var importing = false
@@ -11,7 +12,12 @@ struct LiveContainerView: View {
     @State private var selectedApp: ContainerApp?
     @AppStorage("restore.container.prefersList") private var prefersList = false
     @AppStorage("restore.container.sortDescending") private var sortsDescending = false
-    private let columns = [GridItem(.adaptive(minimum: 135), spacing: 12)]
+    private var columns: [GridItem] {
+        if horizontalSizeClass == .compact {
+            return Array(repeating: GridItem(.flexible(), spacing: 8, alignment: .top), count: 4)
+        }
+        return [GridItem(.adaptive(minimum: 82), spacing: 12, alignment: .top)]
+    }
 
     private var query: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var showsList: Bool { prefersList || dynamicTypeSize.isAccessibilitySize }
@@ -33,34 +39,25 @@ struct LiveContainerView: View {
     var body: some View {
         let visibleApps = apps
         return ScrollView {
-            VStack(alignment: .leading, spacing: 20) {
-                overview
-                if visibleApps.isEmpty {
-                    emptyState
-                } else {
-                    libraryToolbar(count: visibleApps.count)
-                    if showsList {
-                        LazyVStack(spacing: 12) {
-                            ForEach(visibleApps) { app in appCard(app, horizontal: true) }
-                        }
-                    } else {
-                        LazyVGrid(columns: columns, spacing: 12) {
-                            ForEach(visibleApps) { app in appCard(app, horizontal: false) }
-                        }
-                    }
-                }
+            if visibleApps.isEmpty {
+                emptyState
+            } else if showsList {
+                alphabeticalList(visibleApps)
+            } else {
+                iconGrid(visibleApps)
             }
-            .padding(16)
         }
-        .background(Color(uiColor: .systemGroupedBackground))
+        .background(Color(uiColor: .systemBackground))
         .navigationTitle("ReContainer")
-        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarTitleDisplayMode(.large)
         .tint(Color(uiColor: ReStoreBrand.cobalt))
-        .searchable(text: $search, prompt: "Name or bundle ID")
+        .searchable(text: $search, placement: .navigationBarDrawer(displayMode: .always), prompt: "Search Apps")
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItemGroup(placement: .navigationBarTrailing) {
+                viewOptions
                 SwiftUI.Button { importing = true } label: {
                     Label("Import IPA", systemImage: "plus")
+                        .labelStyle(.iconOnly)
                 }
                 .accessibilityIdentifier("restore.library.import")
             }
@@ -92,61 +89,113 @@ struct LiveContainerView: View {
         }
     }
 
-    private var overview: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Label("ReStore / ReContainer", systemImage: "shippingbox.fill")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(ReStoreBrand.mint)
-            Text("Your app library")
-                .font(.largeTitle.bold())
-                .foregroundStyle(.white)
-                .accessibilityAddTraits(.isHeader)
-            Text("Apps here open inside ReContainer. Apps installed on your iPhone appear in My Apps.")
-                .font(.subheadline)
-                .foregroundStyle(.white)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(22)
-        .background(
-            LinearGradient(colors: [ReStoreBrand.navy, ReStoreBrand.deepBlue],
-                           startPoint: .topLeading, endPoint: .bottomTrailing),
-            in: RoundedRectangle(cornerRadius: 24)
-        )
-    }
-
-    private func libraryToolbar(count: Int) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(query.isEmpty ? "Library" : "Search results")
-                    .font(.headline)
-                    .accessibilityAddTraits(.isHeader)
-                if count == 1 {
-                    Text("1 app").font(.subheadline).foregroundStyle(.secondary)
-                } else {
-                    Text("\(count) apps").font(.subheadline).foregroundStyle(.secondary)
-                }
-            }
-            Spacer(minLength: 4)
-            Menu {
-                if !dynamicTypeSize.isAccessibilitySize {
-                    Picker("Layout", selection: $prefersList) {
-                        Label("Grid", systemImage: "square.grid.2x2").tag(false)
-                        Label("List", systemImage: "list.bullet").tag(true)
+    private func iconGrid(_ apps: [ContainerApp]) -> some View {
+        VStack(alignment: .leading, spacing: 18) {
+            appCount(apps.count)
+                .padding(.horizontal, 4)
+            LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
+                ForEach(apps) { app in
+                    appButton(app) {
+                        VStack(spacing: 6) {
+                            appIcon(app, size: 57)
+                            Text(app.name)
+                                .font(.caption)
+                                .multilineTextAlignment(.center)
+                                .lineLimit(2)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .top)
                     }
                 }
-                Picker("Sort by Name", selection: $sortsDescending) {
-                    Text("Name: A to Z").tag(false)
-                    Text("Name: Z to A").tag(true)
-                }
-            } label: {
-                Label("View Options", systemImage: "line.3.horizontal.decrease.circle")
-                    .labelStyle(.iconOnly)
-                    .font(.title2)
-                    .frame(minWidth: 44, minHeight: 44)
             }
-            .accessibilityIdentifier("restore.container.viewOptions")
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+    }
+
+    private func alphabeticalList(_ apps: [ContainerApp]) -> some View {
+        let sections = Dictionary(grouping: apps, by: sectionTitle(for:))
+        let titles = sections.keys.sorted { first, second in
+            if first == "#" { return false }
+            if second == "#" { return true }
+            switch first.localizedStandardCompare(second) {
+            case .orderedAscending: return !sortsDescending
+            case .orderedDescending: return sortsDescending
+            case .orderedSame: return first < second
+            }
+        }
+
+        return LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+            appCount(apps.count)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+            ForEach(titles, id: \.self) { title in
+                Section {
+                    ForEach(sections[title] ?? []) { app in
+                        appButton(app) {
+                            HStack(spacing: 14) {
+                                appIcon(app, size: 42)
+                                Text(app.name)
+                                    .font(.body)
+                                    .multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                            }
+                            .frame(minHeight: 54)
+                            .padding(.horizontal, 20)
+                        }
+                        Divider()
+                            .padding(.leading, 76)
+                    }
+                } header: {
+                    Text(title)
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 20)
+                        .padding(.vertical, 8)
+                        .background(Color(uiColor: .secondarySystemBackground))
+                        .accessibilityAddTraits(.isHeader)
+                }
+            }
+        }
+    }
+
+    private func sectionTitle(for app: ContainerApp) -> String {
+        let name = app.name.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.diacriticInsensitive, .widthInsensitive], locale: .current)
+        guard let initial = name.first, initial.isLetter else { return "#" }
+        return String(initial).uppercased(with: .current)
+    }
+
+    private func appCount(_ count: Int) -> some View {
+        Group {
+            if count == 1 {
+                Text("1 app")
+            } else {
+                Text("\(count) apps")
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+    }
+
+    private var viewOptions: some View {
+        Menu {
+            if !dynamicTypeSize.isAccessibilitySize {
+                Picker("Layout", selection: $prefersList) {
+                    Label("Grid", systemImage: "square.grid.2x2").tag(false)
+                    Label("List", systemImage: "list.bullet").tag(true)
+                }
+            }
+            Picker("Sort by Name", selection: $sortsDescending) {
+                Text("Name: A to Z").tag(false)
+                Text("Name: Z to A").tag(true)
+            }
+        } label: {
+            Label("View Options", systemImage: "ellipsis.circle")
+                .labelStyle(.iconOnly)
+        }
+        .accessibilityIdentifier("restore.container.viewOptions")
     }
 
     private func appInformation(_ app: ContainerApp) -> some View {
@@ -182,7 +231,7 @@ struct LiveContainerView: View {
     private var emptyState: some View {
         let isSearching = !query.isEmpty
         return VStack(spacing: 12) {
-            Image(systemName: isSearching ? "magnifyingglass" : "square.stack")
+            Image(systemName: isSearching ? "magnifyingglass" : "square.grid.2x2")
                 .font(.title)
                 .foregroundStyle(Color(uiColor: ReStoreBrand.cobalt))
                 .accessibilityHidden(true)
@@ -203,29 +252,14 @@ struct LiveContainerView: View {
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .padding(24)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+        .padding(.horizontal, 24)
+        .padding(.vertical, 56)
     }
 
-    private func appCard(_ app: ContainerApp, horizontal: Bool) -> some View {
+    private func appButton<Content: View>(_ app: ContainerApp, @ViewBuilder label: () -> Content) -> some View {
         SwiftUI.Button { container.open(app) } label: {
-            Group {
-                if horizontal {
-                    HStack(spacing: 16) {
-                        appIcon(app)
-                        appDetails(app)
-                    }
-                } else {
-                    VStack(alignment: .leading, spacing: 12) {
-                        appIcon(app)
-                        appDetails(app)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
-            .contentShape(RoundedRectangle(cornerRadius: 18))
+            label()
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text("Open \(app.name)"))
@@ -241,32 +275,20 @@ struct LiveContainerView: View {
         .accessibilityAction(named: Text("Delete app and data")) { deleting = app }
     }
 
-    private func appIcon(_ app: ContainerApp) -> some View {
+    private func appIcon(_ app: ContainerApp, size: CGFloat = 56) -> some View {
         Group {
             if let icon = app.icon {
-                Image(uiImage: icon).resizable().scaledToFit()
+                Image(uiImage: icon).resizable().scaledToFill()
             } else {
-                Image(systemName: "app.fill")
-                    .font(.title2)
+                Image(systemName: "square.grid.2x2.fill")
+                    .font(.system(size: size * 0.39, weight: .semibold))
                     .foregroundStyle(Color(uiColor: ReStoreBrand.cobalt))
             }
         }
-        .frame(width: 56, height: 56)
-        .background(Color(uiColor: ReStoreBrand.cobalt).opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
-        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .frame(width: size, height: size)
+        .background(Color(uiColor: .secondarySystemFill))
+        .clipShape(RoundedRectangle(cornerRadius: size * 0.23, style: .continuous))
         .accessibilityHidden(true)
-    }
-
-    private func appDetails(_ app: ContainerApp) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(app.name)
-                .font(.headline)
-                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
-                .foregroundStyle(.primary)
-            Text("Version \(app.version)")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
     }
 }
 #endif
