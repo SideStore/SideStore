@@ -3,71 +3,58 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct LiveContainerView: View {
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @StateObject private var container = BuiltInLiveContainer()
     @State private var search = ""
     @State private var importing = false
     @State private var deleting: ContainerApp?
-    private let columns = [GridItem(.adaptive(minimum: 94), spacing: 22)]
+    private let columns = [GridItem(.adaptive(minimum: 135), spacing: 12)]
 
     private var apps: [ContainerApp] {
-        container.apps.filter { search.isEmpty || $0.name.localizedCaseInsensitiveContains(search) || $0.bundleIdentifier.localizedCaseInsensitiveContains(search) }
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return container.apps.filter {
+            query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) ||
+                $0.bundleIdentifier.localizedCaseInsensitiveContains(query)
+        }
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 24) {
-                HStack(spacing: 14) {
-                    Image(systemName: "square.stack.3d.up.fill").font(.largeTitle).foregroundColor(.blue)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Your app library").font(.title2.bold())
-                        Text("\(container.apps.count) apps · Built into ReStore").font(.subheadline).foregroundColor(.secondary)
-                    }
-                    Spacer()
-                }
-                .padding(20).background(Color(uiColor: .secondarySystemGroupedBackground)).cornerRadius(24)
+            VStack(alignment: .leading, spacing: 20) {
+                overview
                 if apps.isEmpty {
-                    VStack(spacing: 14) {
-                        Image(systemName: search.isEmpty ? "square.grid.2x2" : "magnifyingglass").font(.system(size: 48)).foregroundColor(.secondary)
-                        Text(search.isEmpty ? "Make room for your apps" : "No matching apps").font(.headline)
-                        Text(search.isEmpty ? "Import an IPA to add it to your built-in container library." : "Try a different name.")
-                            .font(.subheadline).foregroundColor(.secondary).multilineTextAlignment(.center)
-                        if search.isEmpty { SwiftUI.Button("Import IPA") { importing = true }.buttonStyle(.borderedProminent) }
+                    emptyState
+                } else if dynamicTypeSize.isAccessibilitySize {
+                    LazyVStack(spacing: 12) {
+                        ForEach(apps) { app in appCard(app, horizontal: true) }
                     }
-                    .frame(maxWidth: .infinity).padding(.vertical, 50)
                 } else {
-                    LazyVGrid(columns: columns, spacing: 28) {
-                        ForEach(apps) { app in
-                            SwiftUI.Button { container.open(app) } label: {
-                                VStack(spacing: 8) {
-                                    Group {
-                                        if let icon = app.icon { Image(uiImage: icon).resizable().scaledToFit() }
-                                        else { Image(systemName: "app.fill").resizable().scaledToFit().foregroundColor(.blue).padding(14) }
-                                    }
-                                    .frame(width: 70, height: 70).background(Color(uiColor: .tertiarySystemGroupedBackground)).cornerRadius(17)
-                                    Text(app.name).font(.caption).foregroundColor(.primary).lineLimit(2).multilineTextAlignment(.center)
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 108, alignment: .top)
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Open \(app.name)")
-                            .contextMenu {
-                                SwiftUI.Button { container.open(app) } label: { Label("Open", systemImage: "play.fill") }
-                                Text(app.bundleIdentifier)
-                                Text("Version \(app.version)")
-                                SwiftUI.Button(role: .destructive) { deleting = app } label: { Label("Delete app and data", systemImage: "trash") }
-                            }
-                        }
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        ForEach(apps) { app in appCard(app, horizontal: false) }
                     }
                 }
             }
-            .padding(20)
+            .padding(16)
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("LiveContainer")
-        .searchable(text: $search, prompt: "Search apps")
-        .toolbar { ToolbarItem(placement: .navigationBarTrailing) { SwiftUI.Button { importing = true } label: { Image(systemName: "plus") }.accessibilityLabel("Import IPA") } }
+        .navigationTitle("Library")
+        .searchable(text: $search, prompt: "Name or bundle ID")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                SwiftUI.Button { importing = true } label: {
+                    Label("Import IPA", systemImage: "plus")
+                }
+                .accessibilityIdentifier("restore.library.import")
+            }
+        }
         .disabled(container.isBusy)
-        .overlay { if container.isBusy { ProgressView("Preparing app…").padding(24).background(.regularMaterial).cornerRadius(20) } }
+        .overlay {
+            if container.isBusy {
+                ProgressView("Preparing app…")
+                    .padding(24)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 18))
+            }
+        }
         .onAppear { container.reload() }
         .fileImporter(isPresented: $importing, allowedContentTypes: [UTType(filenameExtension: "ipa") ?? .archive]) { result in
             switch result {
@@ -81,6 +68,113 @@ struct LiveContainerView: View {
         .confirmationDialog("Delete \(deleting?.name ?? "app") and its data?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
             SwiftUI.Button("Delete app and data", role: .destructive) { if let deleting { container.delete(deleting) }; deleting = nil }
             SwiftUI.Button("Cancel", role: .cancel) { deleting = nil }
+        }
+    }
+
+    private var overview: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("LiveContainer", systemImage: "square.stack.3d.up")
+                .font(.headline)
+                .foregroundStyle(Color.accentColor)
+            Text("Apps in your library")
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+            Text("These apps open inside ReStore and are kept separate from My Apps.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(20)
+        .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private var emptyState: some View {
+        let isSearching = !search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return VStack(spacing: 12) {
+            Image(systemName: isSearching ? "magnifyingglass" : "square.stack")
+                .font(.title)
+                .foregroundStyle(Color.accentColor)
+                .accessibilityHidden(true)
+            Text(isSearching ? "No matching apps" : "Your library is empty")
+                .font(.headline)
+            Text(isSearching ? "Try a different name or bundle ID." : "Choose an IPA from Files to add it to LiveContainer.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            if isSearching {
+                SwiftUI.Button("Clear Search") { search = "" }
+                    .buttonStyle(.bordered)
+            } else {
+                SwiftUI.Button { importing = true } label: {
+                    Label("Import IPA", systemImage: "plus")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+        .padding(24)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+    }
+
+    private func appCard(_ app: ContainerApp, horizontal: Bool) -> some View {
+        SwiftUI.Button { container.open(app) } label: {
+            Group {
+                if horizontal {
+                    HStack(spacing: 16) {
+                        appIcon(app)
+                        appDetails(app)
+                    }
+                } else {
+                    VStack(alignment: .leading, spacing: 12) {
+                        appIcon(app)
+                        appDetails(app)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+            .contentShape(RoundedRectangle(cornerRadius: 18))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text("Open \(app.name)"))
+        .accessibilityHint(Text("Opens in LiveContainer"))
+        .contextMenu {
+            SwiftUI.Button { container.open(app) } label: { Label("Open", systemImage: "play.fill") }
+            Text(app.bundleIdentifier)
+            Text("Version \(app.version)")
+            SwiftUI.Button(role: .destructive) { deleting = app } label: {
+                Label("Delete app and data", systemImage: "trash")
+            }
+        }
+        .accessibilityAction(named: Text("Delete app and data")) { deleting = app }
+    }
+
+    private func appIcon(_ app: ContainerApp) -> some View {
+        Group {
+            if let icon = app.icon {
+                Image(uiImage: icon).resizable().scaledToFit()
+            } else {
+                Image(systemName: "app.fill")
+                    .font(.title2)
+                    .foregroundStyle(Color.accentColor)
+            }
+        }
+        .frame(width: 56, height: 56)
+        .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+        .clipShape(RoundedRectangle(cornerRadius: 14))
+        .accessibilityHidden(true)
+    }
+
+    private func appDetails(_ app: ContainerApp) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(app.name)
+                .font(.headline)
+                .lineLimit(dynamicTypeSize.isAccessibilitySize ? nil : 2)
+                .foregroundStyle(.primary)
+            Text("Version \(app.version)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 }
