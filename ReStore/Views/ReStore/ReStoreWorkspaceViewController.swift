@@ -102,9 +102,8 @@ final class ReStoreWorkspaceViewController: UIViewController, UITabBarDelegate {
         return navigation
     }()
 
-    private lazy var libraryController = UIHostingController(rootView: NavigationView {
-        LiveContainerView()
-    }.navigationViewStyle(.stack))
+    private lazy var libraryController: UIHostingController<ReContainerRootView> =
+        UIHostingController(rootView: ReContainerRootView())
 
     init(controllers: [UIViewController]) {
         self.controllers = controllers
@@ -322,6 +321,14 @@ final class ReStoreWorkspaceViewController: UIViewController, UITabBarDelegate {
         next.didMove(toParent: self)
         visibleController = next
         setNeedsStatusBarAppearanceUpdate()
+    }
+}
+private struct ReContainerRootView: View {
+    var body: some View {
+        NavigationView {
+            LiveContainerView()
+        }
+        .navigationViewStyle(.stack)
     }
 }
 #endif
