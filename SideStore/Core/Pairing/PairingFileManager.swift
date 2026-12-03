@@ -119,17 +119,21 @@ final class PairingFileManager: NSObject {
             try? content.write(to: lockdownURL, atomically: true, encoding: .utf8)
             debugLog("[PairingFileManager] Migrated lockdown pairing file to '\(lockdownURL.path)'.")
         }
-
-        try? fileManager.removeItem(at: legacyURL)
-        debugLog("[PairingFileManager] Removed legacy pairing file '\(legacyURL.path)'.")
         
-        if #available(iOS 17.4, *) {
+        
+        if #available(iOS 17.4, *), remoteRP != nil {
             Self.shared.persistedActiveProtocol = .rppairing
             Self.shared.preferredProtocol = .rppairing
-        } else {
+        } else if lockdown != nil {
             Self.shared.persistedActiveProtocol = .lockdown
             Self.shared.preferredProtocol = .lockdown
+        } else {
+            debugLog("[PairingFileManager] The pairing file is either invalid or corrupted.")
+            return
         }
+        
+        try? fileManager.removeItem(at: legacyURL)
+        debugLog("[PairingFileManager] Removed legacy pairing file '\(legacyURL.path)'.")
         
         UserDefaults.standard.isPairingReset = false
     }
