@@ -52,6 +52,11 @@ class MyAppsViewController: UICollectionViewController
     private var isUpdateSectionCollapsed = true
     private var expandedAppUpdates = Set<String>()
     private var isRefreshingAllApps = false
+    #if os(iOS)
+    private var refreshFailures: [String: String] = [:]
+    private var refreshSummaryInFlight: Set<String> = []
+    private lazy var refreshSummarySizingView = MyAppsRefreshSummaryHeader(frame: .zero)
+    #endif
     private var refreshGroup: RefreshGroup?
     private var sideloadingProgress: Progress?
     private var dropDestinationIndexPath: IndexPath?
@@ -108,6 +113,9 @@ class MyAppsViewController: UICollectionViewController
         self.prototypeUpdateCell.contentView.translatesAutoresizingMaskIntoConstraints = false
         
         self.collectionView.register(UpdateCollectionViewCell.nib, forCellWithReuseIdentifier: "UpdateCell")
+        #if os(iOS)
+        self.collectionView.register(MyAppsRefreshSummaryHeader.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: MyAppsRefreshSummaryHeader.reuseIdentifier)
+        #endif
         self.collectionView.register(UpdatesCollectionHeaderView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: "UpdatesHeader")
         self.collectionView.register(InstalledAppsCollectionHeaderView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: "ActiveAppsHeader")
         self.collectionView.register(InstalledAppsCollectionHeaderView.self, forSupplementaryViewOfKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: "InactiveAppsHeader")
@@ -185,6 +193,17 @@ class MyAppsViewController: UICollectionViewController
     {
         super.viewDidLayoutSubviews()
     }
+
+    #if os(iOS)
+    override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?)
+    {
+        super.traitCollectionDidChange(previousTraitCollection)
+        if previousTraitCollection?.preferredContentSizeCategory != self.traitCollection.preferredContentSizeCategory
+        {
+            self.updateRefreshSummary()
+        }
+    }
+    #endif
 
     override func viewDidAppear(_ animated: Bool)
     {
@@ -712,9 +731,34 @@ private extension MyAppsViewController
     
     func refresh(_ installedApps: [InstalledApp], completionHandler: @escaping ([String : Result<InstalledApp, Error>]) -> Void)
     {
+        #if os(iOS)
+        let requestedBundleIDs = Set(installedApps.map(\.bundleIdentifier))
+        self.refreshSummaryInFlight.formUnion(requestedBundleIDs)
+        self.updateRefreshSummary()
+        #endif
+
         let group = AppManager.shared.refresh(installedApps, presentingViewController: self, group: self.isRefreshingAllApps ? self.refreshGroup : nil)
         group.completionHandler = { (results) in
             DispatchQueue.main.async {
+                #if os(iOS)
+                self.refreshSummaryInFlight.subtract(requestedBundleIDs)
+                let cancellation = OperationError.cancelled as NSError
+                for (bundleID, result) in results
+                {
+                    switch result
+                    {
+                    case .success:
+                        self.refreshFailures.removeValue(forKey: bundleID)
+                    case .failure(let error):
+                        let detail = error as NSError
+                        guard !(error is CancellationError),
+                              detail.domain != cancellation.domain || detail.code != cancellation.code else { continue }
+                        self.refreshFailures[bundleID] = detail.localizedFailureReason ?? detail.localizedDescription
+                    }
+                }
+                self.updateRefreshSummary()
+                #endif
+
                 let failures = results.compactMapValues { (result) -> Error? in
                     switch result
                     {
@@ -848,7 +892,16 @@ private extension MyAppsViewController
     
     @IBAction func refreshAllApps(_ sender: UIBarButtonItem)
     {
+        self.refreshAllApps()
+    }
+
+    private func refreshAllApps()
+    {
         Task { @MainActor in
+            guard !self.isRefreshingAllApps else { return }
+            #if os(iOS)
+            guard self.refreshSummaryInFlight.isEmpty else { return }
+            #endif
             let installedApps = InstalledApp.fetchAppsForRefreshingAll(in: DatabaseManager.shared.viewContext)
             guard !installedApps.isEmpty else {
                 let error: Error
@@ -880,6 +933,9 @@ private extension MyAppsViewController
             self.refresh(installedApps) { (result) in
                 DispatchQueue.main.async {
                     self.isRefreshingAllApps = false
+                    #if os(iOS)
+                    self.updateRefreshSummary()
+                    #endif
                     if let activeAppsHeader = self.collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: IndexPath(item: 0, section: Section.activeApps.rawValue)) as? InstalledAppsCollectionHeaderView {
                         activeAppsHeader.button.isIndicatingActivity = false
                         activeAppsHeader.button.accessibilityLabel = nil
@@ -1932,7 +1988,14 @@ extension MyAppsViewController
         
         switch section
         {
-        case .noUpdates: return UICollectionReusableView()
+        case .noUpdates:
+            #if os(iOS)
+            let header = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: MyAppsRefreshSummaryHeader.reuseIdentifier, for: indexPath) as! MyAppsRefreshSummaryHeader
+            self.configureRefreshSummary(header)
+            return header
+            #else
+            return UICollectionReusableView()
+            #endif
         case .updates:
             let headerView = collectionView.dequeueReusableSupplementaryView(ofKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: "UpdatesHeader", for: indexPath) as! UpdatesCollectionHeaderView
             
@@ -1975,6 +2038,9 @@ extension MyAppsViewController
                     headerView.textLabel.text = NSLocalizedString("Active", comment: "")
                 }
                 
+                #if os(iOS)
+                headerView.button.isHidden = true
+                #endif
                 headerView.button.isIndicatingActivity = false
                 headerView.button.activityIndicatorView.color = .altPrimary
                 headerView.button.setTitle(NSLocalizedString("Refresh All", comment: ""), for: .normal)
@@ -2447,7 +2513,15 @@ extension MyAppsViewController: UICollectionViewDelegateFlowLayout
         let section = Section.allCases[section]
         switch section
         {
-        case .noUpdates: return .zero
+        case .noUpdates:
+            #if os(iOS)
+            let width = collectionView.bounds.width
+            guard width > 32 else { return .zero }
+            self.configureRefreshSummary(self.refreshSummarySizingView, interactive: false)
+            return CGSize(width: width, height: self.refreshSummarySizingView.height(forWidth: width))
+            #else
+            return .zero
+            #endif
         case .updates:
             let height: CGFloat = (self.updatesDataSource.fetchedResultsController.fetchedObjects?.count ?? 0 > maximumCollapsedUpdatesCount) ? 26 : 0
             return CGSize(width: collectionView.bounds.width, height: height)
@@ -2761,8 +2835,13 @@ extension MyAppsViewController: NSFetchedResultsControllerDelegate
                         self.previousInactiveAppsCount = inactiveAppsCount
                     }
                     
-                    if dataSource == self.activeAppsDataSource && self.didChangeActiveApps {
-                        self.update()
+                    if dataSource == self.activeAppsDataSource {
+                        #if os(iOS)
+                        self.updateRefreshSummary()
+                        #endif
+                        if self.didChangeActiveApps {
+                            self.update()
+                        }
                     }
                 }
                 
@@ -2909,3 +2988,207 @@ extension MyAppsViewController {
         self.resign(installedApp)
     }
 }
+
+
+#if os(iOS)
+private extension MyAppsViewController
+{
+    func updateRefreshSummary()
+    {
+        guard self.isViewLoaded, let collectionView = self.collectionView else { return }
+        let indexPath = IndexPath(item: 0, section: Section.noUpdates.rawValue)
+        if let header = collectionView.supplementaryView(forElementKind: UICollectionView.elementKindSectionHeader, at: indexPath) as? MyAppsRefreshSummaryHeader
+        {
+            self.configureRefreshSummary(header)
+        }
+        collectionView.collectionViewLayout.invalidateLayout()
+    }
+
+    func configureRefreshSummary(_ header: MyAppsRefreshSummaryHeader, interactive: Bool = true)
+    {
+        let activeApps = self.activeAppsDataSource.fetchedResultsController.fetchedObjects ?? []
+        let now = Date()
+        let nextDay = now.addingTimeInterval(24 * 60 * 60)
+        let expiringSoon = activeApps.filter { $0.expirationDate > now && $0.expirationDate <= nextDay }.count
+        let expired = activeApps.filter { $0.expirationDate <= now }.count
+        let failures = activeApps.compactMap { app -> MyAppsRefreshSummaryHeader.Failure? in
+            guard let reason = self.refreshFailures[app.bundleIdentifier] else { return nil }
+            let canRefresh = app.storeApp.map { !$0.isPledgeRequired || $0.isPledged } ?? true
+            return .init(bundleID: app.bundleIdentifier, name: app.name, reason: reason, canRetry: canRefresh)
+        }
+
+        header.configure(expiringSoon: expiringSoon,
+                         expired: expired,
+                         failures: failures,
+                         pending: self.refreshSummaryInFlight,
+                         refreshingAll: self.isRefreshingAllApps,
+                         hasActiveApps: !activeApps.isEmpty,
+                         compatibleWith: self.traitCollection)
+
+        if interactive
+        {
+            header.onRefreshAll = { [weak self] in
+                self?.refreshAllApps()
+            }
+            header.onRetry = { [weak self] bundleID in
+                guard let self, !self.isRefreshingAllApps, !self.refreshSummaryInFlight.contains(bundleID),
+                      let app = self.activeAppsDataSource.fetchedResultsController.fetchedObjects?.first(where: { $0.bundleIdentifier == bundleID }),
+                      app.storeApp.map({ !$0.isPledgeRequired || $0.isPledged }) ?? true else { return }
+                self.refresh(app)
+            }
+        }
+    }
+}
+
+private final class MyAppsRefreshSummaryHeader: UICollectionReusableView
+{
+    static let reuseIdentifier = "MyAppsRefreshSummaryHeader"
+
+    struct Failure: Equatable
+    {
+        let bundleID: String
+        let name: String
+        let reason: String
+        let canRetry: Bool
+    }
+
+    var onRefreshAll: (() -> Void)?
+    var onRetry: ((String) -> Void)?
+
+    private let stack = UIStackView()
+    private let titleLabel = UILabel()
+    private let countsLabel = UILabel()
+    private let refreshButton = UIButton(type: .system)
+    private let failureStack = UIStackView()
+    private var displayedFailures: [Failure] = []
+    private var retryButtons: [UIButton] = []
+    private let horizontalInset: CGFloat = 16
+    private let topInset: CGFloat = 6
+    private let bottomInset: CGFloat = 12
+
+    override init(frame: CGRect)
+    {
+        super.init(frame: frame)
+        self.stack.axis = .vertical
+        self.stack.spacing = 10
+        self.stack.backgroundColor = ReStoreBrand.cobaltWash
+        self.stack.layer.cornerRadius = 16
+        self.stack.isLayoutMarginsRelativeArrangement = true
+        self.stack.directionalLayoutMargins = NSDirectionalEdgeInsets(top: 14, leading: 14, bottom: 14, trailing: 14)
+        self.stack.translatesAutoresizingMaskIntoConstraints = false
+        self.addSubview(self.stack)
+        NSLayoutConstraint.activate([
+            self.stack.topAnchor.constraint(equalTo: self.topAnchor, constant: self.topInset),
+            self.stack.leadingAnchor.constraint(equalTo: self.leadingAnchor, constant: self.horizontalInset),
+            self.stack.trailingAnchor.constraint(equalTo: self.trailingAnchor, constant: -self.horizontalInset),
+            self.stack.bottomAnchor.constraint(equalTo: self.bottomAnchor, constant: -self.bottomInset),
+        ])
+
+        self.titleLabel.text = NSLocalizedString("Refresh Status", comment: "My Apps refresh summary heading")
+        self.titleLabel.textColor = ReStoreBrand.cobalt
+        self.titleLabel.accessibilityTraits.insert(.header)
+        self.countsLabel.textColor = .secondaryLabel
+        for label in [self.titleLabel, self.countsLabel]
+        {
+            label.numberOfLines = 0
+            label.adjustsFontForContentSizeCategory = true
+            self.stack.addArrangedSubview(label)
+        }
+
+        self.refreshButton.addAction(UIAction { [weak self] _ in self?.onRefreshAll?() }, for: .primaryActionTriggered)
+        self.stack.addArrangedSubview(self.refreshButton)
+        self.refreshButton.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+
+        self.failureStack.axis = .vertical
+        self.failureStack.spacing = 12
+        self.failureStack.isHidden = true
+        self.stack.addArrangedSubview(self.failureStack)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override func prepareForReuse()
+    {
+        super.prepareForReuse()
+        self.onRefreshAll = nil
+        self.onRetry = nil
+    }
+
+    func configure(expiringSoon: Int, expired: Int, failures: [Failure], pending: Set<String>, refreshingAll: Bool, hasActiveApps: Bool, compatibleWith traits: UITraitCollection)
+    {
+        self.titleLabel.font = UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits)
+        self.countsLabel.font = UIFont.preferredFont(forTextStyle: .subheadline, compatibleWith: traits)
+        self.countsLabel.text = String(format: NSLocalizedString("Expiring within 24 hours: %ld  ·  Expired: %ld  ·  Failed: %ld", comment: "My Apps refresh summary counts"), expiringSoon, expired, failures.count)
+
+        var refresh = UIButton.Configuration.filled()
+        refresh.baseBackgroundColor = ReStoreBrand.actionFill
+        refresh.baseForegroundColor = .white
+        refresh.title = refreshingAll ? NSLocalizedString("Refreshing…", comment: "") : NSLocalizedString("Refresh All", comment: "")
+        refresh.showsActivityIndicator = refreshingAll
+        if !refreshingAll {
+            refresh.image = UIImage(systemName: "arrow.clockwise")
+            refresh.imagePadding = 7
+        }
+        self.refreshButton.configuration = refresh
+        self.refreshButton.isEnabled = hasActiveApps && !refreshingAll && pending.isEmpty
+
+        if failures != self.displayedFailures
+        {
+            for view in self.failureStack.arrangedSubviews { self.failureStack.removeArrangedSubview(view); view.removeFromSuperview() }
+            self.retryButtons.removeAll()
+            self.displayedFailures = failures
+            for failure in failures
+            {
+                let row = UIStackView()
+                row.axis = .vertical
+                row.spacing = 4
+
+                let nameLabel = UILabel()
+                nameLabel.text = failure.name
+                let reasonLabel = UILabel()
+                reasonLabel.text = failure.reason
+                reasonLabel.textColor = .secondaryLabel
+                for label in [nameLabel, reasonLabel]
+                {
+                    label.numberOfLines = 0
+                    label.adjustsFontForContentSizeCategory = true
+                    row.addArrangedSubview(label)
+                }
+
+                let retry = UIButton(type: .system)
+                retry.contentHorizontalAlignment = .leading
+                retry.accessibilityLabel = String(format: NSLocalizedString("Retry refresh for %@", comment: "My Apps refresh failure action"), failure.name)
+                retry.addAction(UIAction { [weak self] _ in self?.onRetry?(failure.bundleID) }, for: .primaryActionTriggered)
+                row.addArrangedSubview(retry)
+                retry.heightAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
+                self.retryButtons.append(retry)
+                self.failureStack.addArrangedSubview(row)
+            }
+        }
+        self.failureStack.isHidden = failures.isEmpty
+
+        for (index, failure) in failures.enumerated()
+        {
+            guard let row = self.failureStack.arrangedSubviews[index] as? UIStackView else { continue }
+            (row.arrangedSubviews[0] as? UILabel)?.font = UIFont.preferredFont(forTextStyle: .headline, compatibleWith: traits)
+            (row.arrangedSubviews[1] as? UILabel)?.font = UIFont.preferredFont(forTextStyle: .footnote, compatibleWith: traits)
+            let retry = self.retryButtons[index]
+            let isPending = pending.contains(failure.bundleID)
+            var configuration = UIButton.Configuration.plain()
+            configuration.title = isPending ? NSLocalizedString("Retrying…", comment: "") : NSLocalizedString("Retry", comment: "My Apps refresh failure action")
+            configuration.showsActivityIndicator = isPending
+            retry.configuration = configuration
+            retry.isEnabled = failure.canRetry && !refreshingAll && !isPending
+        }
+    }
+
+    func height(forWidth width: CGFloat) -> CGFloat
+    {
+        let fittingWidth = width - 2 * self.horizontalInset
+        let size = self.stack.systemLayoutSizeFitting(CGSize(width: fittingWidth, height: UIView.layoutFittingCompressedSize.height),
+                                                        withHorizontalFittingPriority: .required,
+                                                        verticalFittingPriority: .fittingSizeLevel)
+        return ceil(size.height + self.topInset + self.bottomInset)
+    }
+}
+#endif
