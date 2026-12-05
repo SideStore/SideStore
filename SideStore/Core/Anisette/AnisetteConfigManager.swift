@@ -115,7 +115,11 @@ public actor AnisetteConfigManager {
     /// is `Mac OS X;`. Sanitized on read so built-in defaults, remote-synced configs
     /// and manual overrides all work without user edits.
     nonisolated static func sanitizeClientInfo(_ clientInfo: String) -> String {
-        return clientInfo.replacingOccurrences(of: "<macOS;", with: "<Mac OS X;")
+        let sanitized = clientInfo.replacingOccurrences(of: "<macOS;", with: "<Mac OS X;")
+        if sanitized != clientInfo {
+            debugLog("[AnisetteConfigManager] Sanitized client info OS label 'macOS;' -> 'Mac OS X;' (Apple GSA 503 workaround, upstream #1745).")
+        }
+        return sanitized
     }
 
     public func loadConfig() -> AnisetteConfig {
