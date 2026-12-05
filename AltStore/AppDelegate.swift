@@ -471,9 +471,16 @@ extension AppDelegate
         
         guard UserDefaults.standard.isBackgroundRefreshEnabled else { return }
         
+        // Keep `context` alive until the refresh finishes; see IntentHandler.refreshApps(intent:).
         let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
-        let installedApps = InstalledApp.fetchAppsForBackgroundRefresh(in: context)
-        _ = try? AppManager.shared.backgroundRefresh(installedApps, completionHandler: refreshAppsCompletionHandler)
+        var installedApps: [InstalledApp] = []
+        context.performAndWait {
+            installedApps = InstalledApp.fetchAppsForBackgroundRefresh(in: context)
+        }
+        _ = try? AppManager.shared.backgroundRefresh(installedApps) { (result) in
+            withExtendedLifetime(context) {}
+            refreshAppsCompletionHandler(result)
+        }
     }
 }
 

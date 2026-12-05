@@ -121,10 +121,19 @@ private extension IntentHandler
     
     func refreshApps(intent: RefreshAllIntent)
     {
-        
+        // NSManagedObjects don't retain their context. If `context` is deallocated when this
+        // method returns, the fetched InstalledApps lose their backing store and every
+        // property (e.g. bundleIdentifier) reads as empty, so the refresh fails with
+        // "Could not locate signing certificate for ''". Keep the context alive until the
+        // refresh finishes by capturing it in the completion handler.
         let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
-        let installedApps = InstalledApp.fetchAppsForRefreshingAll(in: context)
+        var installedApps: [InstalledApp] = []
+        context.performAndWait {
+            installedApps = InstalledApp.fetchAppsForRefreshingAll(in: context)
+        }
         let operation = try? AppManager.shared.backgroundRefresh(installedApps, presentsNotifications: false) { (result) in
+            withExtendedLifetime(context) {}
+
             do
             {
                 let results = try result.get()
