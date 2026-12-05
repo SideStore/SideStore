@@ -57,7 +57,10 @@ final class PairingFileManager: NSObject {
         if let mode = persistedActiveProtocol, hasPairingFile(for: mode) {
             return true
         }
-        return false
+        // Last resort: a pairing file exists on disk but no protocol was recorded
+        // (e.g. the file was placed directly by iLoader, or protocol state was
+        // lost across an update). Accept it so boot does not demand a re-import.
+        return hasPairingFile(for: .rppairing) || hasPairingFile(for: .lockdown)
     }
 
     nonisolated func metadata(for mode: PairingProtocol) -> PairingFileMetadata {
@@ -91,8 +94,23 @@ final class PairingFileManager: NSObject {
         if let targetPreferred, let contents = fetchPairingFile(for: targetPreferred) {
             return contents
         }
-        if let persisted = persistedActiveProtocol {
-            return fetchPairingFile(for: persisted)
+        if let persisted = persistedActiveProtocol, let contents = fetchPairingFile(for: persisted) {
+            return contents
+        }
+        // Last resort: a pairing file exists on disk but no protocol was recorded
+        // (e.g. the file was placed directly by iLoader, or protocol state was
+        // lost across an update). Adopt it and persist the choice, mirroring the
+        // 0.7 migration preference: Remote Pairing on iOS 17.4+, Lockdown below.
+        if #available(iOS 17.4, *), hasPairingFile(for: .rppairing),
+           let contents = fetchPairingFile(for: .rppairing) {
+            debugLog("[PairingFileManager] Adopted existing Remote Pairing file (no protocol recorded).")
+            persistedActiveProtocol = .rppairing
+            return contents
+        }
+        if hasPairingFile(for: .lockdown), let contents = fetchPairingFile(for: .lockdown) {
+            debugLog("[PairingFileManager] Adopted existing Lockdown pairing file (no protocol recorded).")
+            persistedActiveProtocol = .lockdown
+            return contents
         }
         return nil
     }
