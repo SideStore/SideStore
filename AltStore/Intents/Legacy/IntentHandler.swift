@@ -145,12 +145,17 @@ private extension IntentHandler
                 }
                 
                 self.finish(intent, response: RefreshAllIntentResponse(code: .success, userActivity: nil))
-                UIApplication.shared.perform(#selector(NSXPCConnection.suspend))
+                // This completion handler runs on a Swift concurrency thread; UIKit must be called on main.
+                DispatchQueue.main.async {
+                    UIApplication.shared.perform(#selector(NSXPCConnection.suspend))
+                }
             }
             catch OperationError.noInstalledApps
             {
                 self.finish(intent, response: RefreshAllIntentResponse(code: .success, userActivity: nil))
-                UIApplication.shared.perform(#selector(NSXPCConnection.suspend))
+                DispatchQueue.main.async {
+                    UIApplication.shared.perform(#selector(NSXPCConnection.suspend))
+                }
             }
             catch let error as NSError
             {
