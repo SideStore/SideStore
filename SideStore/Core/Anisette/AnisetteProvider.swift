@@ -13,15 +13,30 @@ enum AnisetteProvider {
     static func fetch(handler: AnisetteServerHandler? = nil) async throws -> ALTAnisetteData {
         if UserDefaults.standard.useOnDeviceAnisette {
             debugLog("[AnisetteProvider] Fetching anisette via On-Device Anisette (ODA)...")
-            return try await OnDeviceAnisetteManager.shared.fetchAnisetteData()
-        } else {
-            debugLog("[AnisetteProvider] Fetching anisette via remote server...")
-            return try await fetchRemote(handler: handler)
+            do {
+                return try await OnDeviceAnisetteManager.shared.fetchAnisetteData()
+            } catch {
+                // On-device anisette provisioning is currently broken on Apple's side
+                // (-45063 / -22410 / "Apple PTM/TK endpoint returned HTTP 401";
+                // upstream issues #1745 and #1790). Fall back to the configured
+                // remote anisette servers instead of failing sign-in outright.
+                debugLog("[AnisetteProvider] ODA fetch failed (\(error.localizedDescription)); falling back to remote anisette servers...")
+            }
         }
+        debugLog("[AnisetteProvider] Fetching anisette via remote server...")
+        return try await fetchRemote(handler: handler)
     }
 
     private static func fetchRemote(handler: AnisetteServerHandler? = nil) async throws -> ALTAnisetteData {
-        let serverUrlStrings = await AnisetteServersManager.shared.getActiveServerURLs()
+        var serverUrlStrings = await AnisetteServersManager.shared.getActiveServerURLs()
+        if serverUrlStrings.isEmpty {
+            // No local server list yet (the daily sync is skipped while On-Device
+            // Anisette is on). Seed it once from the default source so the remote
+            // path has servers to try.
+            debugLog("[AnisetteProvider] No anisette servers configured locally; syncing from default source...")
+            _ = try? await AnisetteServersManager.shared.syncWithRemote()
+            serverUrlStrings = await AnisetteServersManager.shared.getActiveServerURLs()
+        }
         let servers = serverUrlStrings.compactMap { URL(string: $0) }
         guard !servers.isEmpty else {
             throw AnisetteError.noServersConfigured
