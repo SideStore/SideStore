@@ -173,8 +173,13 @@ public actor AnisetteConfigManager {
 
     public func makeRequestHeaders() -> AnisetteRequestHeaders {
         let config = loadConfig()
+        let clientInfo = Self.sanitizeClientInfo(config.clientInfo.isEmpty ? AppConstants.Anisette.defaultClientInfo : config.clientInfo)
+        // Unconditional runtime proof of the exact client info sent to Apple, so the
+        // GSA 503 / PTM-TK 401 cascade can be diagnosed from SideStore's log
+        // (upstream #1745, #1790).
+        debugLog("[AnisetteConfigManager] Anisette request clientInfo: \(clientInfo)")
         return AnisetteRequestHeaders().with {
-            $0.clientInfo = Self.sanitizeClientInfo(config.clientInfo.isEmpty ? AppConstants.Anisette.defaultClientInfo : config.clientInfo)
+            $0.clientInfo = clientInfo
             $0.userAgent  = config.userAgent.isEmpty ? AppConstants.Anisette.defaultUserAgent : config.userAgent
             if let customLU = config.customLocalUserID, !customLU.isEmpty { $0.localUserID = customLU }
             if let customDev = config.customDeviceID, !customDev.isEmpty { $0.deviceID = customDev }
