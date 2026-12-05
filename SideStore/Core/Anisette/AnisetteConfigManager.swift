@@ -115,18 +115,16 @@ public actor AnisetteConfigManager {
     /// is `Mac OS X;`. Sanitized on read so built-in defaults, remote-synced configs
     /// and manual overrides all work without user edits.
     nonisolated static func sanitizeClientInfo(_ clientInfo: String) -> String {
-        // Pure-stdlib scan & replace: Xcode 27's optimizer was observed dropping the
-        // Foundation replacingOccurrences(of:with:) literals from the linked binary
-        // (verified by string-table forensics on CI build artifacts, 2026-12-05).
+        // iOS 15-compatible split & join (firstRange(of:) needs iOS 16+, and the
+        // Foundation replacingOccurrences literals were missing from the linked
+        // Xcode 27 artifact in string-table forensics, 2026-12-05):
+        // every '<macOS;' OS label becomes '<Mac OS X;' (Apple GSA 503 workaround,
+        // upstream #1745).
         let needle = "<macOS;"
-        let replacement = "<Mac OS X;"
-        var result = clientInfo
-        while let range = result.firstRange(of: needle) {
-            result.replaceSubrange(range, with: replacement)
-        }
-        if result != clientInfo {
-            debugLog("[AnisetteConfigManager] Sanitized client info OS label 'macOS;' -> 'Mac OS X;' (Apple GSA 503 workaround, upstream #1745).")
-        }
+        let parts = clientInfo.components(separatedBy: needle)
+        guard parts.count > 1 else { return clientInfo }
+        let result = parts.joined(separator: "<Mac OS X;")
+        debugLog("[AnisetteConfigManager] Sanitized client info OS label 'macOS;' -> 'Mac OS X;' (Apple GSA 503 workaround, upstream #1745).")
         return result
     }
 
