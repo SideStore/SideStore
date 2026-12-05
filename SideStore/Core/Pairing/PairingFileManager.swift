@@ -111,22 +111,22 @@ final class PairingFileManager: NSObject {
 
         let remoteRP = try? PairingFileManager.shared.parse(content: content, preferred: .rppairing)
         let lockdown = try? PairingFileManager.shared.parse(content: content, preferred: .lockdown)
-        if remoteRP != nil && !fileManager.fileExists(atPath: remoteURL.path) {
-            try? content.write(to: remoteURL, atomically: true, encoding: .utf8)
+        if let remoteRP {
+            let remoteContent = remoteRP.rawContent
+            try? remoteContent.write(to: remoteURL, atomically: true, encoding: .utf8)
             debugLog("[PairingFileManager] Migrated remote pairing file to '\(remoteURL.path)'.")
         }
-        if lockdown != nil && !fileManager.fileExists(atPath: lockdownURL.path) {
-            try? content.write(to: lockdownURL, atomically: true, encoding: .utf8)
+        if let lockdown {
+            let lockdownContent = lockdown.rawContent
+            try? lockdownContent.write(to: lockdownURL, atomically: true, encoding: .utf8)
             debugLog("[PairingFileManager] Migrated lockdown pairing file to '\(lockdownURL.path)'.")
         }
         
         
         if #available(iOS 17.4, *), remoteRP != nil {
             Self.shared.persistedActiveProtocol = .rppairing
-            Self.shared.preferredProtocol = .rppairing
         } else if lockdown != nil {
             Self.shared.persistedActiveProtocol = .lockdown
-            Self.shared.preferredProtocol = .lockdown
         } else {
             debugLog("[PairingFileManager] The pairing file is either invalid or corrupted.")
             return
