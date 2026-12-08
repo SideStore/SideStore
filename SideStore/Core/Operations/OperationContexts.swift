@@ -275,6 +275,9 @@ class InstallAppOperationContext: PipelineOperationContext
     var provisioningProfiles: [String: ALTProvisioningProfile]?
     var appexBundleIds: [String: String]?
     var useMainProfile = false
+    // Original extension IDs recorded on the installed app; nil = payload authoritative, empty = none installed.
+    var installedExtensionBundleIDs: Set<String>?
+    var appExtensionsToProvision: Set<ALTApplication>?
     var isFinished = false
     var isCellularRefreshGroup: Bool = false
     var groupOperationsCount: Int = 1
