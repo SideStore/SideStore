@@ -538,9 +538,13 @@ final class AppManager: ObservableObject, @unchecked Sendable
         let pipelineHandler = self.makePipelineHandler(presentingViewController: presentingViewController)
         let dbContext = self.getValidDbContext()
         let group = self.pipelineRunner.performSingleOperation(
-            .update(appVersion, customBundleIdentifier: installedApp.customBundleIdentifier), 
-            handler: pipelineHandler, 
-            dbContext: dbContext, 
+            .update(appVersion, customBundleIdentifier: installedApp.customBundleIdentifier),
+            handler: pipelineHandler,
+            dbContext: dbContext,
+            storeUpdateSigningIdentity: StoreUpdateSigningIdentity(
+                resignedBundleIdentifier: installedApp.resignedBundleIdentifier,
+                teamIdentifier: installedApp.team?.identifier
+            ),
             completionHandler: completionHandler
         )
         return group.progress

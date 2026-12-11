@@ -102,7 +102,14 @@ class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperat
 
 
     private func getPreferredBundleID(for targetAppBundle: ALTApplication, team: ALTTeam) async -> String? {
-        await DatabaseManager.shared.persistentContainer.performBackgroundTask { [weak self] (context) -> String? in
+        // Source updates are tied to a specific installed app. Its actual
+        // signed ID may intentionally omit the team suffix. Do not look up
+        // another installation by the source/custom ID (clones may share it).
+        if self.context.isStoreUpdate, let identity = self.context.storeUpdateSigningIdentity {
+            return identity.preferredBundleIdentifier(forTeam: team.identifier)
+        }
+
+        return await DatabaseManager.shared.persistentContainer.performBackgroundTask { [weak self] (context) -> String? in
             guard let self else { return nil }
             let target = self.context.targetBundleIdentifier
             let predicate = NSPredicate(

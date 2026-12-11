@@ -13,6 +13,22 @@ import Network
 import SideSign
 
 
+/// Signing identity of the specific installed app selected for a source update.
+struct StoreUpdateSigningIdentity: Sendable {
+    let resignedBundleIdentifier: String
+    let teamIdentifier: String?
+
+    func preferredBundleIdentifier(forTeam teamID: String) -> String? {
+        guard !teamID.isEmpty else { return nil }
+        if let teamIdentifier {
+            return teamIdentifier == teamID ? resignedBundleIdentifier : nil
+        }
+        // Older records may not have a team relationship. Only reuse an ID
+        // with the current team's suffix in that case.
+        return resignedBundleIdentifier.hasSuffix("." + teamID) ? resignedBundleIdentifier : nil
+    }
+}
+
 enum AlternateIconMode {
     case preserve
     case set(URL)
@@ -270,6 +286,7 @@ class InstallAppOperationContext: PipelineOperationContext
     var customInfoPlistByBundleID: [String: [String: any Sendable]] = [:]
     var customEntitlementsByBundleID: [String: [String: any Sendable]] = [:]
     var isStoreUpdate: Bool = false
+    var storeUpdateSigningIdentity: StoreUpdateSigningIdentity?
     var targetAppBundle: ALTApplication?
 
     var provisioningProfiles: [String: ALTProvisioningProfile]?
