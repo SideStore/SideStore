@@ -72,11 +72,20 @@ class InsetGroupTableViewCell: UITableViewCell
         }
         self.backgroundColor = nil
         
-        self.addSubview(self.insetView, pinningEdgesWith: UIEdgeInsets(top: 0, left: 15, bottom: 0, right: 15))
+        // Pin to the safe area, not the cell edges: the cell spans the full table width, which on iPad
+        // runs underneath the translucent tab sidebar. Constraints against the guide also resize with the sidebar.
+        self.insetView.translatesAutoresizingMaskIntoConstraints = false
+        self.addSubview(self.insetView)
         self.sendSubviewToBack(self.insetView)
         
-        NSLayoutConstraint.activate([self.separatorView.leadingAnchor.constraint(equalTo: self.leadingAnchor, constant: 30),
-                                     self.separatorView.trailingAnchor.constraint(equalTo: self.trailingAnchor, constant: -30),
+        let safeArea = self.safeAreaLayoutGuide
+        NSLayoutConstraint.activate([self.insetView.topAnchor.constraint(equalTo: self.topAnchor),
+                                     self.insetView.bottomAnchor.constraint(equalTo: self.bottomAnchor),
+                                     self.insetView.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 15),
+                                     self.insetView.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -15)])
+        
+        NSLayoutConstraint.activate([self.separatorView.leadingAnchor.constraint(equalTo: safeArea.leadingAnchor, constant: 30),
+                                     self.separatorView.trailingAnchor.constraint(equalTo: safeArea.trailingAnchor, constant: -30),
                                      self.separatorView.bottomAnchor.constraint(equalTo: self.bottomAnchor),
                                      self.separatorView.heightAnchor.constraint(equalToConstant: 1)])
         

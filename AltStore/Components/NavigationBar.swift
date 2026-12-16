@@ -27,6 +27,8 @@ class NavigationBar: UINavigationBar
 {    
     @IBInspectable var automaticallyAdjustsItemPositions: Bool = true
     
+    var layoutObserver: (() -> Void)?
+    
     override init(frame: CGRect)
     {
         super.init(frame: frame)
@@ -92,6 +94,8 @@ class NavigationBar: UINavigationBar
                 contentView.center.y -= 2
             }
         }
+        
+        self.layoutObserver?()
     }
     
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView?

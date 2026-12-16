@@ -22,15 +22,27 @@ public final class MaintenanceManager {
         FileManager.default.altstoreSharedDirectory?.appendingPathComponent(Self.maintenanceCounterFileName)
     }
 
+    private static let defaultsKey = "SideStore.maintenanceCounter"
+
+    /// Stored in the shared container file and mirrored in UserDefaults. Passes 1 and 2 sign the user out,
+    /// so a counter that reads as 0 after an update (container file missing or unreadable) would sign them
+    /// out on every update. The larger of the two copies wins.
     private var completedCounter: Int {
         get {
-            guard let url = maintenanceCounterFileURL,
-                  let str = try? String(contentsOf: url, encoding: .utf8),
-                  let val = Int(str.trimmingCharacters(in: .whitespacesAndNewlines)) else { return 0 }
-            return val
+            var fileValue = 0
+            if let url = maintenanceCounterFileURL,
+               let str = try? String(contentsOf: url, encoding: .utf8),
+               let val = Int(str.trimmingCharacters(in: .whitespacesAndNewlines))
+            {
+                fileValue = val
+            }
+            let defaultsValue = UserDefaults.standard.integer(forKey: Self.defaultsKey)
+            return max(fileValue, defaultsValue)
         }
         set {
+            UserDefaults.standard.set(newValue, forKey: Self.defaultsKey)
             guard let url = maintenanceCounterFileURL else { return }
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? "\(newValue)".write(to: url, atomically: true, encoding: .utf8)
         }
     }

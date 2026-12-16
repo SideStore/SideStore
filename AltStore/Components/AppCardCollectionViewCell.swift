@@ -138,6 +138,13 @@ class AppCardCollectionViewCell: UICollectionViewCell
         super.layoutSubviews()
         
         self.contentView.layer.cornerRadius = self.bannerView.layer.cornerRadius
+        
+        if let effectView = self.bannerView.backgroundEffectView
+        {
+            effectView.clipsToBounds = true
+            effectView.layer.cornerCurve = .continuous
+            effectView.layer.cornerRadius = self.bannerView.layer.cornerRadius
+        }
     }
 }
 
