@@ -47,9 +47,10 @@ final class PipelineRunner: Sendable
     func performSingleOperation(_ operation: AppOperation,
                                 handler: PipelineExecutionHandler,
                                 dbContext: NSManagedObjectContext,
+                                storeUpdateSigningIdentity: StoreUpdateSigningIdentity? = nil,
                                 completionHandler: @escaping (Result<InstalledApp, Error>) -> Void) -> RefreshGroup
     {
-        let group = RefreshGroup(dbContext: dbContext)
+        let group = RefreshGroup(dbContext: dbContext, storeUpdateSigningIdentity: storeUpdateSigningIdentity)
         group.completionHandler = { (results) in
             do
             {
@@ -331,6 +332,7 @@ final class PipelineRunner: Sendable
             case .update(_, let customID):
                 context.customBundleIdentifier = customID
                 context.isStoreUpdate = true
+                context.storeUpdateSigningIdentity = group.storeUpdateSigningIdentity
             case .resign(_, let mode):
                 context.alternateIconMode = mode
             default:
