@@ -59,6 +59,9 @@ class MyAppsViewController: UICollectionViewController
     private var didChangeActiveApps = false
     private var previousInactiveAppsCount = 0
     private var statusDotView: UIView?
+    private var pendingPositionSnapshot: ViewPositionSnapshot?
+    private var lastSnapshotLeftInset: CGFloat = 0
+    private var isReconcilingLayout = false
     
     private var _imagePickerInstalledApp: InstalledApp?
     private var _viewDidAppear = false
@@ -68,6 +71,7 @@ class MyAppsViewController: UICollectionViewController
     
     // Cache
     private var cachedUpdateSizes = [String: CGSize]()
+    private var appliedHorizontalMargins = [CGFloat]()
     
     private var activeTeam: ALTTeam?
     
@@ -76,6 +80,7 @@ class MyAppsViewController: UICollectionViewController
         super.init(coder: aDecoder)
         
         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.didFetchSource(_:)), name: AppManager.didFetchSourceNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.didReapplyReleaseTracks(_:)), name: StoreApp.didReapplyReleaseTracksNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.importApp(_:)), name: AppDelegate.importAppDeepLinkNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.appIDsViewControllerDidDismiss(_:)), name: AppIDsViewController.didDismissNotification, object: nil)
     }
@@ -89,6 +94,7 @@ class MyAppsViewController: UICollectionViewController
     override func viewDidLoad()
     {
         super.viewDidLoad()
+        NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.handleDidBecomeActive), name: UIApplication.didBecomeActiveNotification, object: nil)
         
         // Allows us to intercept delegate callbacks.
         self.updatesDataSource.fetchedResultsController.delegate = self
@@ -130,8 +136,8 @@ class MyAppsViewController: UICollectionViewController
         if let navigationBar = self.navigationController?.navigationBar
         {
             navigationBar.addSubview(self.sideloadingProgressView)
-            NSLayoutConstraint.activate([self.sideloadingProgressView.leadingAnchor.constraint(equalTo: navigationBar.leadingAnchor),
-                                         self.sideloadingProgressView.trailingAnchor.constraint(equalTo: navigationBar.trailingAnchor),
+            NSLayoutConstraint.activate([self.sideloadingProgressView.leadingAnchor.constraint(equalTo: navigationBar.safeAreaLayoutGuide.leadingAnchor),
+                                         self.sideloadingProgressView.trailingAnchor.constraint(equalTo: navigationBar.safeAreaLayoutGuide.trailingAnchor),
                                          self.sideloadingProgressView.bottomAnchor.constraint(equalTo: navigationBar.bottomAnchor)])
         }
         
@@ -154,7 +160,16 @@ class MyAppsViewController: UICollectionViewController
         }
         
         Task { @MainActor [weak self] in
-            self?.activeTeam = try? await AuthManager.shared.getAuthenticatedTeam()
+            guard let self else { return }
+            let team = try? await AuthManager.shared.getAuthenticatedTeam()
+            
+            // The footer's size depends on the team. If the team arrives after the first layout (and viewIsAppearing
+            // then finds nothing to change), the "View App IDs" footer stays zero-sized, so reload here too.
+            if self.activeTeam != team
+            {
+                self.activeTeam = team
+                self.collectionView.reloadData()
+            }
         }
     }
     
@@ -181,9 +196,70 @@ class MyAppsViewController: UICollectionViewController
         self.previousInactiveAppsCount = self.inactiveAppsDataSource.itemCount
     }
     
+    override func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView)
+    {
+        self.collectionView.collectionViewLayout.invalidateLayout()
+    }
+
     override func viewDidLayoutSubviews()
     {
         super.viewDidLayoutSubviews()
+        self.applyPhoneTitleMargin()
+        
+        self.refreshStatusDotIfNeeded()
+        
+        // Sidebar show/hide and rotation change the margins without recreating cells, so reapply them.
+        let margins = [self.view.layoutMargins.left, self.view.layoutMargins.right]
+        if margins != self.appliedHorizontalMargins { debugLog("[Margins] My Apps: view margins \(margins), width \(self.view.bounds.width), safe left \(self.view.safeAreaInsets.left)") }
+        guard margins != self.appliedHorizontalMargins else
+        {
+            self.reconcileCellMargins()
+            return
+        }
+        
+        let isInitialPass = self.appliedHorizontalMargins.isEmpty
+        self.appliedHorizontalMargins = margins
+        guard !isInitialPass else { return }
+        
+        // Apply the new layout instantly, then slide every view from where it was.
+        let snapshot = self.pendingPositionSnapshot ?? ViewPositionSnapshot(roots: self.collectionView.visibleLayoutRoots)
+        self.pendingPositionSnapshot = nil
+        
+        self.cachedUpdateSizes.removeAll()
+        UIView.performWithoutAnimation {
+            self.refreshHorizontalMargins()
+            self.collectionView.collectionViewLayout.invalidateLayout()
+            self.collectionView.layoutIfNeeded()
+        }
+        snapshot.animateToCurrent(label: "My Apps")
+    }
+    
+    override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator)
+    {
+        super.viewWillTransition(to: size, with: coordinator)
+        
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            self?.collectionView.collectionViewLayout.invalidateLayout()
+            self?.view.setNeedsLayout()
+        }
+    }
+    
+    override func viewLayoutMarginsDidChange()
+    {
+        super.viewLayoutMarginsDidChange()
+        self.view.setNeedsLayout()
+    }
+    
+    override func viewSafeAreaInsetsDidChange()
+    {
+        super.viewSafeAreaInsetsDidChange()
+        
+        debugLog("[SidebarAnimation] My Apps: safe area changed, left inset \(self.view.safeAreaInsets.left)")
+        guard self.viewIfLoaded?.window != nil, !self.appliedHorizontalMargins.isEmpty else { return }
+        let left = self.view.safeAreaInsets.left
+        guard abs(left - self.lastSnapshotLeftInset) > 0.5 else { return }
+        self.lastSnapshotLeftInset = left
+        self.pendingPositionSnapshot = ViewPositionSnapshot(roots: self.collectionView.visibleLayoutRoots)
     }
 
     override func viewDidAppear(_ animated: Bool)
@@ -203,85 +279,155 @@ class MyAppsViewController: UICollectionViewController
         super.viewWillDisappear(animated)
     }
     
-    private func findView(in view: UIView, where predicate: (UIView) -> Bool) -> UIView? {
-        if predicate(view) {
-            return view
-        }
-        for subview in view.subviews {
-            if let found = findView(in: subview, where: predicate) {
-                return found
-            }
-        }
-        return nil
+    private var statusDotIsReady = false
+    private var inlineTitleView: UIView?
+    private var inlineStatusDot: UIView?
+    private var statusDotSidebarLayout: Bool?
+    
+    /// iPad with the sidebar showing: the sidebar adds a leading safe-area inset of roughly 330 pt.
+    private var isSidebarLayout: Bool
+    {
+        return UIDevice.current.userInterfaceIdiom == .pad && self.view.safeAreaInsets.left > 50
     }
-
+    
+    /// Minimuxer status (green = ready, red = not ready, e.g. the VPN is off) drawn next to the "My Apps" title.
+    /// Tab bar layout: a dot inside the large title view. Sidebar layout: the title is inline and centered, and the
+    /// dot is part of a custom titleView, so it moves with the title instead of chasing private views.
     private func updateStatusDot(isReady: Bool)
     {
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
+            guard let self else { return }
+            self.statusDotIsReady = isReady
+            self.applyStatusDot()
+        }
+    }
+    
+    private func refreshStatusDotIfNeeded()
+    {
+        let sidebar = self.isSidebarLayout
+        let attached = sidebar ? (self.inlineStatusDot?.window != nil) : (self.statusDotView?.window != nil)
+        guard sidebar != self.statusDotSidebarLayout || !attached else { return }
+        self.applyStatusDot()
+    }
+    
+    private func findView(in root: UIView, where predicate: (UIView) -> Bool) -> UIView?
+    {
+        if predicate(root) { return root }
+        for subview in root.subviews
+        {
+            if let match = self.findView(in: subview, where: predicate) { return match }
+        }
+        return nil
+    }
+    
+    private func applyStatusDot()
+    {
+        let sidebar = self.isSidebarLayout
+        self.statusDotSidebarLayout = sidebar
+        
+        let targetColor: UIColor = self.statusDotIsReady ? .systemGreen : .systemRed
+        
+        if sidebar
+        {
+            self.statusDotView?.removeFromSuperview()
+            self.statusDotView = nil
             
-            guard let navigationBar = self.navigationController?.navigationBar else { return }
-            
-            guard let largeTitleView = self.findView(in: navigationBar, where: { NSStringFromClass(type(of: $0)).contains("LargeTitle") }) else {
-                return
+            if self.inlineTitleView == nil
+            {
+                let label = UILabel()
+                label.translatesAutoresizingMaskIntoConstraints = false
+                label.text = NSLocalizedString("My Apps", comment: "")
+                label.font = UIFont.systemFont(ofSize: 17, weight: .semibold)
+                label.textColor = .label
+                
+                let dot = UIView()
+                dot.translatesAutoresizingMaskIntoConstraints = false
+                dot.layer.cornerRadius = 3
+                dot.backgroundColor = targetColor
+                
+                let container = UIView()
+                container.addSubview(label)
+                container.addSubview(dot)
+                NSLayoutConstraint.activate([
+                    label.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                    label.topAnchor.constraint(equalTo: container.topAnchor),
+                    label.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                    container.trailingAnchor.constraint(equalTo: label.trailingAnchor, constant: 10),
+                    dot.leadingAnchor.constraint(equalTo: label.trailingAnchor, constant: 3),
+                    dot.topAnchor.constraint(equalTo: label.topAnchor, constant: 2),
+                    dot.widthAnchor.constraint(equalToConstant: 6),
+                    dot.heightAnchor.constraint(equalToConstant: 6)
+                ])
+                
+                self.inlineTitleView = container
+                self.inlineStatusDot = dot
             }
             
-            let targetColor: UIColor = isReady ? .systemGreen : .systemRed
+            if self.navigationItem.titleView !== self.inlineTitleView
+            {
+                self.navigationItem.titleView = self.inlineTitleView
+            }
             
-            let updateColorClosure: () -> Void = { [weak self] in
-                guard let self = self, let existingDot = self.statusDotView else { return }
-                
-                if existingDot.backgroundColor != targetColor {
-                    UIView.animate(withDuration: 0.25, delay: 0.0, options: [.beginFromCurrentState, .curveEaseInOut]) {
-                        existingDot.backgroundColor = targetColor
-                        existingDot.transform = CGAffineTransform(scaleX: 1.25, y: 1.25)
-                    } completion: { _ in
-                        UIView.animate(withDuration: 0.15, delay: 0.0, options: .curveEaseInOut) {
-                            existingDot.transform = .identity
-                        }
+            if let dot = self.inlineStatusDot, dot.backgroundColor != targetColor
+            {
+                UIView.animate(withDuration: 0.25) { dot.backgroundColor = targetColor }
+            }
+            return
+        }
+        
+        // Tab bar layout: original behavior, a dot inside the large title view.
+        if self.navigationItem.titleView === self.inlineTitleView, self.inlineTitleView != nil
+        {
+            self.navigationItem.titleView = nil
+        }
+        
+        guard let navigationBar = self.navigationController?.navigationBar,
+              let largeTitleView = self.findView(in: navigationBar, where: { NSStringFromClass(type(of: $0)).contains("LargeTitle") })
+        else { return }
+        
+        if let existingDot = self.statusDotView, existingDot.superview == largeTitleView
+        {
+            if existingDot.backgroundColor != targetColor
+            {
+                UIView.animate(withDuration: 0.25, delay: 0.0, options: [.beginFromCurrentState, .curveEaseInOut]) {
+                    existingDot.backgroundColor = targetColor
+                    existingDot.transform = CGAffineTransform(scaleX: 1.25, y: 1.25)
+                } completion: { _ in
+                    UIView.animate(withDuration: 0.15, delay: 0.0, options: .curveEaseInOut) {
+                        existingDot.transform = .identity
                     }
                 }
             }
-            
-            // If the dot is already created and attached to largeTitleView, just update color O(1)
-            if let existingDot = self.statusDotView, existingDot.superview == largeTitleView {
-                updateColorClosure()
-                return
-            }
-            
-            self.statusDotView?.removeFromSuperview()
-            
-            let titleText = NSLocalizedString("My Apps", comment: "")
-            let font = UIFont.systemFont(ofSize: 34, weight: .bold)
-            let textWidth = titleText.size(withAttributes: [.font: font]).width
-            let leftMargin: CGFloat = 20
-            
-            let dot = UIView()
-            dot.translatesAutoresizingMaskIntoConstraints = false
-            dot.layer.cornerRadius = 3.5
-            dot.transform = CGAffineTransform(scaleX: 0.01, y: 0.01)
-            dot.alpha = 0.0
-            largeTitleView.addSubview(dot)
-            self.statusDotView = dot
-            
-            NSLayoutConstraint.activate([
-                dot.leadingAnchor.constraint(equalTo: largeTitleView.leadingAnchor, constant: leftMargin + textWidth - 2),
-                dot.bottomAnchor.constraint(equalTo: largeTitleView.bottomAnchor, constant: -32),
-                dot.widthAnchor.constraint(equalToConstant: 7),
-                dot.heightAnchor.constraint(equalToConstant: 7)
-            ])
-            
-            let animateEntranceClosure: () -> Void = {
-                dot.backgroundColor = targetColor
-                UIView.animate(withDuration: 0.35, delay: 0.1, usingSpringWithDamping: 0.6, initialSpringVelocity: 0.8, options: [], animations: {
-                    dot.transform = .identity
-                    dot.alpha = 1.0
-                }, completion: nil)
-            }
-            
-            animateEntranceClosure()
             return
         }
+        
+        self.statusDotView?.removeFromSuperview()
+        
+        let titleText = NSLocalizedString("My Apps", comment: "")
+        let font = UIFont.systemFont(ofSize: 34, weight: .bold)
+        let textWidth = titleText.size(withAttributes: [.font: font]).width
+        let leftMargin: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 24 : 20
+        
+        let dot = UIView()
+        dot.translatesAutoresizingMaskIntoConstraints = false
+        dot.layer.cornerRadius = 3.5
+        dot.transform = CGAffineTransform(scaleX: 0.01, y: 0.01)
+        dot.alpha = 0.0
+        dot.backgroundColor = targetColor
+        largeTitleView.addSubview(dot)
+        self.statusDotView = dot
+        
+        NSLayoutConstraint.activate([
+            dot.leadingAnchor.constraint(equalTo: largeTitleView.leadingAnchor, constant: leftMargin + textWidth - 2),
+            dot.bottomAnchor.constraint(equalTo: largeTitleView.bottomAnchor, constant: -32),
+            dot.widthAnchor.constraint(equalToConstant: 7),
+            dot.heightAnchor.constraint(equalToConstant: 7)
+        ])
+        
+        UIView.animate(withDuration: 0.35, delay: 0.1, usingSpringWithDamping: 0.6, initialSpringVelocity: 0.8, options: [], animations: {
+            dot.transform = .identity
+            dot.alpha = 1.0
+        }, completion: nil)
     }
     
     override func prepare(for segue: UIStoryboardSegue, sender: Any?)
@@ -341,8 +487,7 @@ private extension MyAppsViewController
         dynamicDataSource.cellIdentifierHandler = { _ in "NoUpdatesCell" }
         dynamicDataSource.dynamicCellConfigurationHandler = { (cell, indexPath) in
             let cell = cell as! NoUpdatesCollectionViewCell
-            cell.layoutMargins.left = self.view.layoutMargins.left
-            cell.layoutMargins.right = self.view.layoutMargins.right
+            cell.applyHorizontalMargins(from: self.view)
             
             cell.blurView.layer.cornerRadius = 20
             cell.blurView.layer.masksToBounds = true
@@ -380,8 +525,7 @@ private extension MyAppsViewController
             guard let app = installedApp.storeApp, let latestSupportedVersion = app.latestSupportedVersion else { return }
             
             let cell = cell as! UpdateCollectionViewCell
-            cell.layoutMargins.left = self.view.layoutMargins.left
-            cell.layoutMargins.right = self.view.layoutMargins.right
+            cell.applyHorizontalMargins(from: self.view)
             
             cell.tintColor = app.tintColor ?? .altPrimary
             cell.versionDescriptionTextView.maximumNumberOfLines = 3
@@ -473,8 +617,7 @@ private extension MyAppsViewController
             let tintColor = installedApp.storeApp?.tintColor ?? .altPrimary
             
             let cell = cell as! InstalledAppCollectionViewCell
-            cell.layoutMargins.left = self.view.layoutMargins.left
-            cell.layoutMargins.right = self.view.layoutMargins.right
+            cell.applyHorizontalMargins(from: self.view)
             cell.tintColor = tintColor
             
             cell.deactivateBadge?.isHidden = false
@@ -565,8 +708,7 @@ private extension MyAppsViewController
             let tintColor = installedApp.storeApp?.tintColor ?? .altPrimary
             
             let cell = cell as! InstalledAppCollectionViewCell
-            cell.layoutMargins.left = self.view.layoutMargins.left
-            cell.layoutMargins.right = self.view.layoutMargins.right
+            cell.applyHorizontalMargins(from: self.view)
             cell.tintColor = UIColor.gray
             
             if cell.bundleIdentifier != installedApp.bundleIdentifier
@@ -646,6 +788,75 @@ private extension MyAppsViewController
 
 private extension MyAppsViewController
 {
+    /// Coming back from the background or a window resize can leave cells configured with margins from a transient layout.
+    @objc func handleDidBecomeActive()
+    {
+        self.view.setNeedsLayout()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in self?.view.setNeedsLayout() }
+    }
+    
+    /// Heals cells that kept margins from a transient layout: compares what each visible cell has with what it should have.
+    func reconcileCellMargins()
+    {
+        guard !self.isReconcilingLayout else { return }
+        
+        let (left, right) = UIView.contentMargins(from: self.view)
+        let expectedWidth = self.collectionView.availableItemWidth
+        let staleMargins = self.collectionView.visibleCells.contains {
+            abs($0.layoutMargins.left - left) > 0.5 || abs($0.layoutMargins.right - right) > 0.5
+        }
+        let staleWidth = self.collectionView.visibleCells.contains { abs($0.bounds.width - expectedWidth) > 0.5 }
+        guard staleMargins || staleWidth else { return }
+        
+        debugLog("[Margins] stale cells healed (margins: \(staleMargins), width: \(staleWidth), expected width \(expectedWidth))")
+        self.isReconcilingLayout = true
+        defer { self.isReconcilingLayout = false }
+        
+        self.cachedUpdateSizes.removeAll()
+        UIView.performWithoutAnimation {
+            self.refreshHorizontalMargins()
+            self.collectionView.collectionViewLayout.invalidateLayout()
+            self.collectionView.layoutIfNeeded()
+        }
+    }
+    
+    func refreshHorizontalMargins()
+    {
+        for cell in self.collectionView.visibleCells
+        {
+            cell.applyHorizontalMargins(from: self.view)
+        }
+        
+        for headerView in self.collectionView.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionHeader)
+        {
+            headerView.applyHorizontalMargins(from: self.view)
+        }
+        
+        for footerView in self.collectionView.visibleSupplementaryViews(ofKind: UICollectionView.elementKindSectionFooter)
+        {
+            footerView.applyHorizontalMargins(from: self.view)
+            (footerView as? InstalledAppsCollectionFooterView)?.applyCenterOffset(from: self.view)
+        }
+    }
+    
+    /// The beta toggle or track changed: the stored "latest version" per app was re-selected, so rebuild the updates list.
+    @objc func didReapplyReleaseTracks(_ notification: Notification)
+    {
+        self.cachedUpdateSizes.removeAll()
+        
+        do
+        {
+            try self.updatesDataSource.fetchedResultsController.performFetch()
+        }
+        catch
+        {
+            debugLog("[SideStore] Failed to refetch updates after release track change: \(error)")
+        }
+        
+        self.collectionView.reloadData()
+        self.update()
+    }
+    
     func update()
     {
         self.updateUnsupportedUpdates()
@@ -827,7 +1038,7 @@ private extension MyAppsViewController
         }
         
         // Clear cached size so it's recalculated
-        self.cachedUpdateSizes[installedApp.bundleIdentifier] = nil
+        self.cachedUpdateSizes = self.cachedUpdateSizes.filter { !$0.key.hasPrefix(installedApp.bundleIdentifier + "@") }
         
         // Animate the change smoothly with a duration
         UIView.animate(withDuration: 0.25) {
@@ -1963,8 +2174,7 @@ extension MyAppsViewController
             let headerView = collectionView.dequeueReusableSupplementaryView(ofKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: "ActiveAppsHeader", for: indexPath) as! InstalledAppsCollectionHeaderView
             
             UIView.performWithoutAnimation {
-                headerView.layoutMargins.left = self.view.layoutMargins.left
-                headerView.layoutMargins.right = self.view.layoutMargins.right
+                headerView.applyHorizontalMargins(from: self.view)
                 
                 if UserDefaults.standard.activeAppsLimit == nil || UserDefaults.standard.isAppLimitDisabled
                 {
@@ -2001,8 +2211,7 @@ extension MyAppsViewController
             let headerView = collectionView.dequeueReusableSupplementaryView(ofKind: UICollectionView.elementKindSectionHeader, withReuseIdentifier: "InactiveAppsHeader", for: indexPath) as! InstalledAppsCollectionHeaderView
             
             UIView.performWithoutAnimation {
-                headerView.layoutMargins.left = self.view.layoutMargins.left
-                headerView.layoutMargins.right = self.view.layoutMargins.right
+                headerView.applyHorizontalMargins(from: self.view)
                 
                 headerView.textLabel.text = NSLocalizedString("Inactive", comment: "")
                 headerView.button.setTitle(nil, for: .normal)
@@ -2016,6 +2225,8 @@ extension MyAppsViewController
             
         case .activeApps, .inactiveApps:
             let footerView = collectionView.dequeueReusableSupplementaryView(ofKind: UICollectionView.elementKindSectionFooter, withReuseIdentifier: "InstalledAppsFooter", for: indexPath) as! InstalledAppsCollectionFooterView
+            footerView.applyHorizontalMargins(from: self.view)
+            footerView.applyCenterOffset(from: self.view)
             
             guard let team = self.activeTeam else { return footerView }
             switch team.type
@@ -2414,31 +2625,33 @@ extension MyAppsViewController: UICollectionViewDelegateFlowLayout
         switch section
         {
         case .noUpdates:
-            let size = CGSize(width: collectionView.bounds.width, height: 44)
+            let size = CGSize(width: collectionView.availableItemWidth, height: 44)
             return size
             
         case .updates:
             let item = self.dataSource.item(at: indexPath)
             
-            if let previousHeight = self.cachedUpdateSizes[item.bundleIdentifier]
+            let cacheKey = "\(item.bundleIdentifier)@\(collectionView.availableItemWidth)-\(collectionView.layoutMargins.left)-\(collectionView.layoutMargins.right)"
+            if let previousHeight = self.cachedUpdateSizes[cacheKey]
             {
                 return previousHeight
             }
             
             // Manually change cell's width to prevent conflicting with UIView-Encapsulated-Layout-Width constraints.
-            self.prototypeUpdateCell.frame.size.width = collectionView.bounds.width
+            self.prototypeUpdateCell.frame.size.width = collectionView.availableItemWidth
             
             self.dataSource.cellConfigurationHandler(self.prototypeUpdateCell, item, indexPath)
             
-            let size = self.prototypeUpdateCell.systemLayoutSizeFitting(CGSize(width: collectionView.frame.width, height: UIView.layoutFittingCompressedSize.height),
+            var size = self.prototypeUpdateCell.systemLayoutSizeFitting(CGSize(width: collectionView.availableItemWidth, height: UIView.layoutFittingCompressedSize.height),
                                                                         withHorizontalFittingPriority: .required, // Width is fixed
                                                                         verticalFittingPriority: .fittingSizeLevel) // Height can be as large as needed
+            size.width = collectionView.availableItemWidth
             
-            self.cachedUpdateSizes[item.bundleIdentifier] = size
+            self.cachedUpdateSizes[cacheKey] = size
             return size
             
         case .activeApps, .inactiveApps:
-            return CGSize(width: collectionView.bounds.width, height: 88)
+            return CGSize(width: collectionView.availableItemWidth, height: 88)
         }
     }
     

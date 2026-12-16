@@ -59,6 +59,10 @@ class FeaturedViewController: UICollectionViewController
     private lazy var categoriesDataSource = self.makeCategoriesDataSource()
     private lazy var featuredAppsDataSource = self.makeFeaturedAppsDataSource()
     
+    private var pendingPositionSnapshot: ViewPositionSnapshot?
+    private var lastSnapshotLeftInset: CGFloat = 0
+    private var appliedHorizontalMargins: [CGFloat] = []
+    
     private var searchController: UISearchController!
     private var searchBrowseViewController: BrowseViewController!
     
@@ -103,6 +107,59 @@ class FeaturedViewController: UICollectionViewController
         
         self.navigationItem.largeTitleDisplayMode = .always
         #endif
+    }
+    
+    /// Cells and every kind of supplementary view (section titles, source headers, "See All"), not just the standard header/footer kinds.
+    private var allLayoutRoots: [UIView]
+    {
+        // Includes the orthogonal scrolling container that holds the Categories cells, which isn't a reusable view itself.
+        return self.collectionView.subviews.filter { !($0 is UIImageView) }
+    }
+    
+    override func viewSafeAreaInsetsDidChange()
+    {
+        super.viewSafeAreaInsetsDidChange()
+        
+        debugLog("[SidebarAnimation] Browse: safe area changed, left inset \(self.view.safeAreaInsets.left)")
+        guard self.viewIfLoaded?.window != nil, !self.appliedHorizontalMargins.isEmpty else { return }
+        let left = self.view.safeAreaInsets.left
+        guard abs(left - self.lastSnapshotLeftInset) > 0.5 else { return }
+        self.lastSnapshotLeftInset = left
+        self.pendingPositionSnapshot = ViewPositionSnapshot(roots: self.allLayoutRoots)
+    }
+    
+    override func viewDidLayoutSubviews()
+    {
+        super.viewDidLayoutSubviews()
+        self.applyPhoneTitleMargin()
+        
+        // Same flow as News and My Apps: react to the margins changing, apply the layout instantly, then slide
+        // every view from where it was. Needs proper testing.
+        let margins = [self.view.layoutMargins.left, self.view.layoutMargins.right]
+        
+        // The snapshot is taken when the safe area changes, which is the first layout pass of the sidebar resize.
+        // Waiting for the margins instead ran the glide one pass late, after UIKit had already moved the cards.
+        let marginsChanged = margins != self.appliedHorizontalMargins
+        guard marginsChanged || self.pendingPositionSnapshot != nil else { return }
+        
+        let isInitialPass = self.appliedHorizontalMargins.isEmpty
+        self.appliedHorizontalMargins = margins
+        guard !isInitialPass else { self.pendingPositionSnapshot = nil; return }
+        
+        let snapshot = self.pendingPositionSnapshot ?? ViewPositionSnapshot(roots: self.allLayoutRoots)
+        self.pendingPositionSnapshot = nil
+        
+        UIView.performWithoutAnimation {
+            self.collectionView.collectionViewLayout.invalidateLayout()
+            self.collectionView.layoutIfNeeded()
+        }
+        snapshot.animateToCurrent(label: "Browse")
+    }
+    
+    override func viewLayoutMarginsDidChange()
+    {
+        super.viewLayoutMarginsDidChange()
+        self.view.setNeedsLayout()
     }
     
     override func viewDidAppear(_ animated: Bool) 
@@ -630,7 +687,19 @@ extension FeaturedViewController
                 outgoing.font = font
                 return outgoing
             }
+            config.background.backgroundColor = .clear
+            config.background.visualEffect = nil
             buttonView.button.configuration = config
+            // Keep the button transparent in every state; the highlighted/hovered state was drawing a grey square behind "See All".
+            buttonView.button.configurationUpdateHandler = { button in
+                guard var updated = button.configuration else { return }
+                updated.background.backgroundColor = .clear
+                updated.background.visualEffect = nil
+                button.configuration = updated
+            }
+            buttonView.button.backgroundColor = .clear
+            buttonView.button.isPointerInteractionEnabled = false
+            buttonView.backgroundColor = .clear
             
             buttonView.button.removeAction(identifiedBy: .showAllApps, for: .primaryActionTriggered)
             

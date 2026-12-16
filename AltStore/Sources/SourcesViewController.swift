@@ -39,6 +39,10 @@ final class SourcesViewController: UICollectionViewController
     private var placeholderViewButton: UIButton!
     private var placeholderViewCenterYConstraint: NSLayoutConstraint!
     
+    private var appliedHorizontalMargins = [CGFloat]()
+    private var pendingPositionSnapshot: ViewPositionSnapshot?
+    private var lastSnapshotLeftInset: CGFloat = 0
+    
     override func viewDidLoad()
     {
         super.viewDidLoad()
@@ -116,9 +120,47 @@ final class SourcesViewController: UICollectionViewController
         self.handleAddSourceDeepLink()
     }
     
+    override func viewSafeAreaInsetsDidChange()
+    {
+        super.viewSafeAreaInsetsDidChange()
+        
+        debugLog("[SidebarAnimation] Sources: safe area changed, left inset \(self.view.safeAreaInsets.left)")
+        guard self.viewIfLoaded?.window != nil, !self.appliedHorizontalMargins.isEmpty else { return }
+        let left = self.view.safeAreaInsets.left
+        guard abs(left - self.lastSnapshotLeftInset) > 0.5 else { return }
+        self.lastSnapshotLeftInset = left
+        self.pendingPositionSnapshot = ViewPositionSnapshot(roots: self.collectionView.visibleLayoutRoots)
+    }
+    
     override func viewDidLayoutSubviews() 
     {
         super.viewDidLayoutSubviews()
+        
+        // Cells copy the margins when configured, so they kept the sidebar's inset after it was hidden.
+        // Reapply when the margins change; this runs inside the sidebar's animation, so the rows slide with it.
+        let margins = [self.view.layoutMargins.left, self.view.layoutMargins.right]
+        if margins != self.appliedHorizontalMargins
+        {
+            let isInitialPass = self.appliedHorizontalMargins.isEmpty
+            self.appliedHorizontalMargins = margins
+            
+            if !isInitialPass
+            {
+                let snapshot = self.pendingPositionSnapshot ?? ViewPositionSnapshot(roots: self.collectionView.visibleLayoutRoots)
+                self.pendingPositionSnapshot = nil
+                
+                UIView.performWithoutAnimation {
+                    for cell in self.collectionView.visibleCells
+                    {
+                        cell.applyHorizontalMargins(from: self.view)
+                    }
+                    
+                    self.collectionView.collectionViewLayout.invalidateLayout()
+                    self.collectionView.layoutIfNeeded()
+                }
+                snapshot.animateToCurrent(label: "Sources")
+            }
+        }
         
         // Vertically center placeholder view in gap below first item.
         
@@ -158,7 +200,10 @@ private extension SourcesViewController
                 
                 let removeAction = UIContextualAction(style: .destructive,
                                                       title: NSLocalizedString("Remove", comment: "")) { _, _, completion in
-                    self.remove(source, completionHandler: completion)
+                    // Close the swipe right away. Completing it after the row was deleted left the red action
+                    // circle floating at the top of the list. Needs proper testing.
+                    completion(false)
+                    self.remove(source)
                 }
                 removeAction.image = UIImage(systemName: "trash.fill")
                 
@@ -212,8 +257,7 @@ private extension SourcesViewController
             let cell = cell as! AppBannerCollectionViewCell
             cell.layoutMargins.top = 5
             cell.layoutMargins.bottom = 5
-            cell.layoutMargins.left = self.view.layoutMargins.left
-            cell.layoutMargins.right = self.view.layoutMargins.right
+            cell.applyHorizontalMargins(from: self.view)
             
             cell.bannerView.configure(for: source)
             

@@ -124,6 +124,9 @@ final class SettingsViewController: UITableViewController
     private var accountVerificationTask: Task<Void, Never>?
     
     private var prototypeHeaderFooterView: SettingsHeaderFooterView!
+    private var appliedHorizontalMargins = [CGFloat]()
+    private var pendingPositionSnapshot: ViewPositionSnapshot?
+    private var lastSnapshotLeftInset: CGFloat = 0
     
     // Add outlet
     @IBOutlet private var betaTrackLabel: UILabel!
@@ -179,6 +182,7 @@ final class SettingsViewController: UITableViewController
         // Update your model/preferences
         UserDefaults.standard.betaUdpatesTrack = channel
         updateReleaseChannelButtonTitle()
+        StoreApp.reapplyReleaseTrackSelectionForAllApps()
     }
     
     private func updateReleaseChannelButtonTitle() {
@@ -222,6 +226,83 @@ final class SettingsViewController: UITableViewController
     }
 
 
+    override func viewDidLayoutSubviews()
+    {
+        super.viewDidLayoutSubviews()
+        self.applyPhoneTitleMargin()
+        
+        // Sidebar show/hide and rotation change the margins without recreating headers and footers.
+        let margins = [self.tableView.layoutMargins.left, self.tableView.layoutMargins.right, self.tableView.safeAreaInsets.left, self.tableView.safeAreaInsets.right]
+        guard margins != self.appliedHorizontalMargins else { return }
+        
+        let isInitialPass = self.appliedHorizontalMargins.isEmpty
+        let previousMargins = self.appliedHorizontalMargins
+        self.appliedHorizontalMargins = margins
+        guard !isInitialPass else { return }
+        
+        // Apply the new layout instantly, then slide every row, header and footer from where it was.
+        let snapshot = self.pendingPositionSnapshot ?? ViewPositionSnapshot(roots: self.tableView.visibleLayoutRoots)
+        self.pendingPositionSnapshot = nil
+        
+        UIView.performWithoutAnimation {
+            for section in 0 ..< self.tableView.numberOfSections
+            {
+                if let header = self.tableView.headerView(forSection: section) as? SettingsHeaderFooterView
+                {
+                    self.applyHorizontalMargins(to: header)
+                    header.layoutIfNeeded()
+                }
+                
+                if let footer = self.tableView.footerView(forSection: section) as? SettingsHeaderFooterView
+                {
+                    self.applyHorizontalMargins(to: footer)
+                    footer.layoutIfNeeded()
+                }
+            }
+            
+            self.tableView.layoutIfNeeded()
+            
+            for cell in self.tableView.visibleCells
+            {
+                cell.setNeedsLayout()
+                cell.layoutIfNeeded()
+                cell.contentView.layoutIfNeeded()
+            }
+        }
+        snapshot.animateToCurrent(label: "Settings", additive: true)
+        
+        let delta = margins[2] - (previousMargins.count > 2 ? previousMargins[2] : margins[2])
+        if abs(delta) > 0.5, !ViewPositionSnapshot.isSuspended
+        {
+            for section in 0 ..< self.tableView.numberOfSections
+            {
+                for view in [self.tableView.headerView(forSection: section), self.tableView.footerView(forSection: section)]
+                {
+                    guard let view, view.window != nil else { continue }
+                    let animation = CABasicAnimation(keyPath: "position")
+                    animation.isAdditive = true
+                    animation.fromValue = NSValue(cgPoint: CGPoint(x: -delta, y: 0))
+                    animation.toValue = NSValue(cgPoint: .zero)
+                    animation.duration = 0.4
+                    animation.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    view.layer.add(animation, forKey: "sidebarGlide.headerFooter")
+                }
+            }
+        }
+    }
+    
+    override func viewSafeAreaInsetsDidChange()
+    {
+        super.viewSafeAreaInsetsDidChange()
+        
+        debugLog("[SidebarAnimation] Settings: safe area changed, left inset \(self.view.safeAreaInsets.left)")
+        guard self.viewIfLoaded?.window != nil, !self.appliedHorizontalMargins.isEmpty else { return }
+        let left = self.view.safeAreaInsets.left
+        guard abs(left - self.lastSnapshotLeftInset) > 0.5 else { return }
+        self.lastSnapshotLeftInset = left
+        self.pendingPositionSnapshot = ViewPositionSnapshot(roots: self.tableView.visibleLayoutRoots)
+    }
+    
     override func viewDidLoad()
     {
         super.viewDidLoad()
@@ -490,6 +571,15 @@ private extension SettingsViewController
         }
     }
     
+    /// Count the safe area (iPad sidebar) once. The content view preserves these margins, so it must not inset itself again.
+    private func applyHorizontalMargins(to settingsHeaderFooterView: SettingsHeaderFooterView)
+    {
+        settingsHeaderFooterView.insetsLayoutMarginsFromSafeArea = false
+        settingsHeaderFooterView.contentView.insetsLayoutMarginsFromSafeArea = false
+        settingsHeaderFooterView.layoutMargins.left = max(self.tableView.layoutMargins.left, self.tableView.safeAreaInsets.left + 30)
+        settingsHeaderFooterView.layoutMargins.right = max(self.tableView.layoutMargins.right, self.tableView.safeAreaInsets.right + 30)
+    }
+    
     private func prepare(_ settingsHeaderFooterView: SettingsHeaderFooterView, for section: Section, isHeader: Bool)
     {
         settingsHeaderFooterView.primaryLabel.isHidden = !isHeader
@@ -497,6 +587,8 @@ private extension SettingsViewController
         settingsHeaderFooterView.button.isHidden = true
         
         settingsHeaderFooterView.layoutMargins.bottom = isHeader ? 0 : 8
+        
+        self.applyHorizontalMargins(to: settingsHeaderFooterView)
         
         switch section
         {
@@ -761,6 +853,9 @@ private extension SettingsViewController
         betaTrackPopupButton.isEnabled = sender.isOn
         // update it in database
         UserDefaults.standard.isBetaUpdatesEnabled = sender.isOn
+        
+        // The selected version is stored per app, so re-select it or a previously offered nightly stays in My Apps.
+        StoreApp.reapplyReleaseTrackSelectionForAllApps()
     }
     
     @IBAction func toggleIsBackgroundRefreshEnabled(_ sender: UISwitch)

@@ -85,18 +85,27 @@ public final class WidgetDataManager: @unchecked Sendable {
         #endif
     }
 
+    /// True when the cached PNG for `bundleIdentifier` is missing or differs from `iconImage`.
+    public func isCachedIconStale(_ iconImage: UIImage, for bundleIdentifier: String) -> Bool {
+        guard let iconDir = iconDirectoryURL,
+              let resized = iconImage.resizing(toFill: CGSize(width: 180, height: 180)),
+              let pngData = resized.pngData() else { return false }
+        let fileURL = iconDir.appendingPathComponent("\(bundleIdentifier).png")
+        guard let existing = try? Data(contentsOf: fileURL) else { return true }
+        return existing != pngData
+    }
+
     public func cacheIcon(_ iconImage: UIImage, for bundleIdentifier: String) {
         guard let iconDir = iconDirectoryURL else { return }
         if !FileManager.default.fileExists(atPath: iconDir.path) {
             try? FileManager.default.createDirectory(at: iconDir, withIntermediateDirectories: true)
         }
         let fileURL = iconDir.appendingPathComponent("\(bundleIdentifier).png")
-        if !FileManager.default.fileExists(atPath: fileURL.path) {
-            if let resized = iconImage.resizing(toFill: CGSize(width: 180, height: 180)),
-               let pngData = resized.pngData() {
-                try? pngData.write(to: fileURL, options: Data.WritingOptions.atomic)
-            }
-        }
+        // Always rewrite when the bytes differ: an app can ship a new icon under the same bundle identifier.
+        guard let resized = iconImage.resizing(toFill: CGSize(width: 180, height: 180)),
+              let pngData = resized.pngData() else { return }
+        if let existing = try? Data(contentsOf: fileURL), existing == pngData { return }
+        try? pngData.write(to: fileURL, options: Data.WritingOptions.atomic)
     }
 
     private func writeSnapshot(_ snapshot: WidgetDataSnapshot) {

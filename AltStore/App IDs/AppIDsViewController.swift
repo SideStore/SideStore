@@ -95,6 +95,7 @@ private extension AppIDsViewController
             cell.tintColor = tintColor
             
             cell.contentView.preservesSuperviewLayoutMargins = false
+            cell.contentView.insetsLayoutMarginsFromSafeArea = false
             cell.contentView.layoutMargins = UIEdgeInsets(top: 0, left: self.view.layoutMargins.left, bottom: 0, right: self.view.layoutMargins.right)
                         
             cell.bannerView.iconImageView.isHidden = true
@@ -295,6 +296,7 @@ extension AppIDsViewController: UICollectionViewDelegateFlowLayout
         {
         case UICollectionView.elementKindSectionHeader:
             let headerView = collectionView.dequeueReusableSupplementaryView(ofKind: kind, withReuseIdentifier: "Header", for: indexPath) as! TextCollectionReusableView
+            headerView.insetsLayoutMarginsFromSafeArea = false
             headerView.layoutMargins.left = self.view.layoutMargins.left
             headerView.layoutMargins.right = self.view.layoutMargins.right
             

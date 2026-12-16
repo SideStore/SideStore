@@ -250,8 +250,7 @@ private extension BrowseViewController
             guard let self else { return }
             
             let cell = cell as! AppCardCollectionViewCell
-            cell.layoutMargins.left = self.view.layoutMargins.left
-            cell.layoutMargins.right = self.view.layoutMargins.right
+            cell.applyHorizontalMargins(from: self.view)
             
             let showSourceIcon = (self.source == nil) // Hide source icon if redundant
             cell.configure(for: app, showSourceIcon: showSourceIcon)
