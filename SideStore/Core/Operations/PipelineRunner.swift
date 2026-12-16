@@ -343,6 +343,12 @@ final class PipelineRunner: Sendable
             context.useMainProfile = app.useMainProfile
             context.customBundleIdentifier = app.customBundleIdentifier
             context.targetAppBundle = ALTApplication(fileURL: app.fileURL)
+            if !pipelineSteps.contains(where: { $0.step == .removeAppExtensions }),
+               let appContext = app.managedObjectContext {
+                context.installedExtensionBundleIDs = await appContext.perform {
+                    Set(app.appExtensions.map { $0.bundleIdentifier })
+                }
+            }
         }
         
         context.beginInstallationHandler = { (installedApp) in

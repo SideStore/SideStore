@@ -32,7 +32,12 @@ class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperat
 
         let effectiveBundleId = self.context.targetBundleIdentifier
 
-        let appExtensions = targetAppBundle.appExtensions
+        var appExtensions = targetAppBundle.appExtensions
+        if let installedExtensionBundleIDs = self.context.installedExtensionBundleIDs {
+            let installedIDs = Set(installedExtensionBundleIDs.map { $0.lowercased() })
+            appExtensions = appExtensions.filter { installedIDs.contains($0.bundleIdentifier.lowercased()) }
+        }
+        self.context.appExtensionsToProvision = appExtensions
 
         if let overrideProfile = self.context.overrideProvisioningProfile {
             self.debugLog("[FetchProvisioningProfiles] Using override provisioning profile '\(overrideProfile.name)' (\(overrideProfile.uuid)) for \(effectiveBundleId)")
@@ -214,7 +219,7 @@ private extension FetchProvisioningProfilesOperation{
             self.debugLog("[FetchProvisioningProfiles] Found existing App ID on portal: \(appID.bundleIdentifier)")
             return appID
         } else {
-            let requiredAppIDs = 1 + targetAppBundle.appExtensions.count
+            let requiredAppIDs = 1 + (self.context.appExtensionsToProvision?.count ?? targetAppBundle.appExtensions.count)
             let availableAppIDs = max(0, Team.maximumFreeAppIDs - appIDs.count)
             self.verboseLog("[FetchProvisioningProfiles] App ID not found on portal for '\(bundleIdentifier)'. Required: \(requiredAppIDs), Available: \(availableAppIDs) (teamType: \(team.type))")
             
