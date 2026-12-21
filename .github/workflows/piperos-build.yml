@@ -112,7 +112,15 @@ jobs:
           fetch-depth: 1
 
       - name: Cài ldid (ký giả ở bước fakesign)
-        run: brew install ldid
+        run: brew install ldid xcbeautify
+
+      - name: Setup Env (chuẩn hoá MARKETING_VERSION như upstream)
+        run: |
+          MARKETING_VERSION=$(python3 scripts/ci/workflow.py get-marketing-version)
+          SHORT_COMMIT=$(git rev-parse --short HEAD)
+          NORMALIZED_VERSION="${MARKETING_VERSION}-piperos.${{ github.run_number }}+${SHORT_COMMIT}"
+          python3 scripts/ci/workflow.py set-marketing-version "$NORMALIZED_VERSION"
+          echo "MARKETING_VERSION=$NORMALIZED_VERSION" | tee -a $GITHUB_ENV
 
       - name: Chọn Xcode đã ghim
         uses: maxim-lobanov/setup-xcode@v1.7.0
@@ -147,14 +155,20 @@ jobs:
       # Ba bước đúng thứ tự Makefile upstream. Giữ tên nội bộ SideStore và
       # bundle ID gốc (không đặt BUNDLE_ID_SUFFIX) để iloader còn nhận diện
       # được app khi đặt pairing file ở bản đầu.
-      - name: make build
-        run: make build
+      # Dùng script build gốc của upstream (make -B build qua xcbeautify
+      # renderer github-actions để lỗi biên dịch hiện annotation file/dòng,
+      # rồi fakesign + ipa + đóng dSYMs) thay vì gọi make trần.
+      - name: Build (scripts/ci/workflow.py build)
+        run: python3 scripts/ci/workflow.py build
 
-      - name: make fakesign
-        run: make fakesign
-
-      - name: make ipa
-        run: make ipa
+      - name: Tải log build lên artifact khi lỗi
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: PiperOS-build-log-${{ github.run_number }}
+          path: build/logs/build.log
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Kiểm tra file IPA đã tạo
         run: |
