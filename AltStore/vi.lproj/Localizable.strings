@@ -1,0 +1,89 @@
+/* Localizable.strings (vi) — PiperOS IPA
+   Việt hoá màn hình chính. Khóa là chuỗi tiếng Anh gốc để bọc
+   NSLocalizedString("Home", comment: "") / LocalizedStringKey("Home")
+   quanh chuỗi cứng hiện có là khớp ngay, không phải đổi khóa.
+   Điểm móc cần áp tay khi fork: xem APPLY.md mục "Việt hoá".
+   Lưu ý: file này phải nằm ở AltStore/vi.lproj/ trong fork và project
+   phải thêm "vi" vào knownRegions thì app mới nhận (xem APPLY.md). */
+
+/* Tab chính */
+"Home" = "Trang chủ";
+"Sign IPA" = "Ký IPA";
+"My Apps" = "Ứng dụng của tôi";
+"Apps" = "Ứng dụng";
+"Browse" = "Khám phá";
+"Sources" = "Nguồn";
+"News" = "Tin tức";
+"Settings" = "Cài đặt";
+
+/* Hành động chính */
+"Install" = "Cài đặt";
+"Refresh" = "Làm mới";
+"Refresh All" = "Làm mới tất cả";
+"Sign" = "Ký";
+"Resign" = "Ký lại";
+"Update" = "Cập nhật";
+"Delete" = "Xóa";
+"Cancel" = "Hủy";
+"Done" = "Xong";
+"OK" = "OK";
+"Continue" = "Tiếp tục";
+"Back" = "Quay lại";
+"Retry" = "Thử lại";
+"Trust" = "Tin cậy";
+
+/* Chứng chỉ / tài khoản / ghép cặp */
+"Certificate" = "Chứng chỉ";
+"Certificates" = "Chứng chỉ";
+"App IDs" = "App ID";
+"Account" = "Tài khoản";
+"Apple ID" = "Apple ID";
+"Sign In" = "Đăng nhập";
+"Sign Out" = "Đăng xuất";
+"Pairing File" = "File ghép cặp";
+"VPN" = "VPN";
+"Expiration" = "Hết hạn";
+"Expires" = "Hết hạn";
+"%@ days" = "%@ ngày";
+"%@ day" = "%@ ngày";
+"Expires in %@" = "Hết hạn sau %@";
+"Expired" = "Đã hết hạn";
+
+/* Trạng thái / thông báo */
+"Error" = "Lỗi";
+"Warning" = "Cảnh báo";
+"Loading..." = "Đang tải...";
+"Installing..." = "Đang cài đặt...";
+"Refreshing..." = "Đang làm mới...";
+"Signing..." = "Đang ký...";
+"No Apps" = "Chưa có ứng dụng";
+"About" = "Giới thiệu";
+
+/* Giao diện (PiperTheme) */
+"Appearance" = "Giao diện";
+"System" = "Hệ thống";
+"Light" = "Sáng";
+"Dark" = "Tối";
+
+/* Kiểm tra tương thích IPA (PiperOS) */
+"Compatibility Check" = "Kiểm tra tương thích";
+"Check Compatibility" = "Kiểm tra tương thích";
+"Compatible" = "Tương thích";
+"Not Compatible" = "Không tương thích";
+"Install Anyway" = "Vẫn cài đặt";
+
+/* Chuỗi riêng PiperOS (khóa có tiền tố piperos.) */
+"piperos.tab.home" = "Trang chủ";
+"piperos.tab.sign" = "Ký IPA";
+"piperos.tab.apps" = "Ứng dụng";
+"piperos.tab.settings" = "Cài đặt";
+"piperos.refresh.all" = "Làm mới tất cả";
+"piperos.certificate.expiry" = "Chứng chỉ hết hạn sau %@";
+"piperos.compat.title" = "Kiểm tra tương thích";
+"piperos.compat.installable" = "Tương thích tốt với máy của bạn.";
+"piperos.compat.warning" = "Cài được, nhưng có cảnh báo cần đọc trước.";
+"piperos.compat.blocked" = "Không cài được trên máy này.";
+"piperos.theme.title" = "Giao diện";
+"piperos.theme.system" = "Hệ thống";
+"piperos.theme.light" = "Sáng";
+"piperos.theme.dark" = "Tối";
