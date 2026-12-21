@@ -1,0 +1,171 @@
+# PiperOS IPA — build IPA fakesign trên GitHub Actions (không cần Mac).
+#
+# Cách dùng: chép file này vào fork SideStore tại đúng đường dẫn
+# .github/workflows/piperos-build.yml, bật Actions, rồi chạy tay
+# (Actions > PiperOS IPA Build > Run workflow) hoặc push thay đổi trong
+# SideStore/PiperOS/**, compat-module/**, AltStore/vi.lproj/**.
+#
+# Lệnh build lấy từ Makefile của upstream: make build -> make fakesign -> make ipa
+# (archive SideStore.xcarchive, ldid ký giả, đóng SideStore.ipa ở thư mục gốc).
+# IPA fakesign KHÔNG cài trực tiếp được: nó là nguyên liệu để iloader/Installer
+# ký bằng Apple ID của Phi ở lần cài đầu. Tuyệt đối không đưa mật khẩu Apple ID
+# vào secrets của CI.
+#
+# RUNNER/XCODE: ghim xcode-27 + Xcode 27.2, dung cau hinh workflow upstream
+# hien tai (develop 0.7.0, objectVersion 71, SWIFT_VERSION 6.0). Khong dung
+# macos-15/Xcode 16.4 nua vi upstream da vuot cau hinh do, de gay SDK/API.
+
+name: PiperOS IPA Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_config:
+        description: "Cấu hình build (Makefile BUILD_CONFIG)"
+        type: choice
+        options:
+          - Release
+          - Debug
+        default: Release
+      run_compat_tests:
+        description: "Chạy XCTest cho compat-module trước khi build"
+        type: boolean
+        default: true
+  push:
+    branches: [develop]
+    paths:
+      - "SideStore/PiperOS/**"
+      - "compat-module/**"
+      - "AltStore/vi.lproj/**"
+      - ".github/workflows/piperos-build.yml"
+
+# Chỉ cần đọc code và tải artifact lên; không tạo release, không push ngược.
+permissions:
+  contents: read
+
+concurrency:
+  group: piperos-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Ghim một chỗ duy nhất cho cả hai job, khớp upstream.
+  XCODE_VERSION: "27.2"
+
+jobs:
+  compat-tests:
+    name: XCTest module kiểm tra tương thích IPA
+    runs-on: xcode-27
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.run_compat_tests }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Chọn Xcode đã ghim
+        uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: ${{ env.XCODE_VERSION }}
+
+      - name: Kiểm tra compat-module có mặt
+        id: compat
+        run: |
+          if [ -f compat-module/Package.swift ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Chưa có compat-module/Package.swift trong repo (chưa chép overlay đủ). Bỏ qua XCTest, vẫn build IPA gốc."
+          fi
+
+      # Hai bản sao của module (bản trong app và bản Swift Package để test)
+      # phải giống hệt nhau, trừ CompatibilityView.swift chỉ có trong app.
+      - name: Đối chiếu hai bản sao module compat
+        if: steps.compat.outputs.present == 'true'
+        run: |
+          for f in CompatibilityReport.swift IPAArchiveReader.swift IPACompatibilityChecker.swift MachOInspector.swift; do
+            app_file="SideStore/PiperOS/IPACompatibility/$f"
+            pkg_file="compat-module/Sources/PiperIPACompat/$f"
+            if [ -f "$app_file" ]; then
+              diff -u "$pkg_file" "$app_file"
+            else
+              echo "::warning::Thiếu $app_file (overlay chưa chép vào app), chỉ test bản package."
+            fi
+          done
+
+      - name: Chạy XCTest (swift test)
+        if: steps.compat.outputs.present == 'true'
+        run: swift test --package-path compat-module
+
+  build:
+    name: Build IPA fakesign (make build/fakesign/ipa)
+    runs-on: xcode-27
+    needs: compat-tests
+    # Build chạy khi job test đạt hoặc bị bỏ qua (tắt bằng input / chưa có module).
+    if: ${{ !cancelled() && (needs.compat-tests.result == 'success' || needs.compat-tests.result == 'skipped') }}
+    env:
+      BUILD_CONFIG: ${{ inputs.build_config || 'Release' }}
+    steps:
+      # Submodule đệ quy là bắt buộc: Dependencies/minimuxer và
+      # Dependencies/SideSign là lõi ký + cầu nối thiết bị, thiếu là không build được.
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Cài ldid (ký giả ở bước fakesign)
+        run: brew install ldid
+
+      - name: Chọn Xcode đã ghim
+        uses: maxim-lobanov/setup-xcode@v1.7.0
+        with:
+          xcode-version: ${{ env.XCODE_VERSION }}
+
+      - name: In phiên bản công cụ (để đối chiếu khi lỗi)
+        run: |
+          xcodebuild -version
+          swift --version
+          ldid 2>&1 | head -n 1 || true
+          echo "BUILD_CONFIG=$BUILD_CONFIG"
+
+      - name: Kiểm tra overlay PiperOS có mặt
+        run: |
+          if [ -f SideStore/PiperOS/PiperTheme.swift ]; then
+            echo "Đã thấy SideStore/PiperOS/ — build kèm lớp PiperOS."
+          else
+            echo "::warning::Chưa thấy SideStore/PiperOS/PiperTheme.swift. IPA này là SideStore gốc chưa có lớp PiperOS (vẫn hợp lệ cho giai đoạn kiểm chứng CI)."
+          fi
+
+      - name: Khôi phục cache DerivedData / SwiftPM
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/Library/Developer/Xcode/DerivedData
+            ~/Library/Caches/org.swift.swiftpm
+          key: piperos-xcode-${{ env.XCODE_VERSION }}-${{ github.sha }}
+          restore-keys: |
+            piperos-xcode-${{ env.XCODE_VERSION }}-
+
+      # Ba bước đúng thứ tự Makefile upstream. Giữ tên nội bộ SideStore và
+      # bundle ID gốc (không đặt BUNDLE_ID_SUFFIX) để iloader còn nhận diện
+      # được app khi đặt pairing file ở bản đầu.
+      - name: make build
+        run: make build
+
+      - name: make fakesign
+        run: make fakesign
+
+      - name: make ipa
+        run: make ipa
+
+      - name: Kiểm tra file IPA đã tạo
+        run: |
+          test -f SideStore.ipa
+          ls -lh SideStore.ipa
+          unzip -l SideStore.ipa | head -n 20
+
+      - name: Tải IPA lên artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: PiperOS-IPA-${{ github.run_number }}
+          path: SideStore.ipa
+          if-no-files-found: error
+          retention-days: 14
