@@ -19,6 +19,11 @@ struct SignInResult {
 
 final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext, SignInResult>, @unchecked Sendable {
     
+    /// Apple refuses some newly provisioned anisette identities with this code. The answer for a given
+    /// identity never changes, whatever the credentials, so only a new identity can help.
+    private static let anisetteIdentityRefusedCode = -29004
+    private static let maxAnisetteIdentityResets = 3
+
     private var appleIDEmailAddress: String?
     private var requiresPostAuthFlow = false
     
@@ -128,7 +133,7 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
             if self.isCancelled { throw OperationError.cancelled }
             
             do {
-                let (account, session) = try await self.signIn(appleID: appleID, password: password)
+                let (account, session) = try await self.signInReplacingRefusedIdentity(appleID: appleID, password: password)
                 self.debugLog("[SignInOperation] authenticationLoop: signIn succeeded.")
                 
                 await handler.handleSignInResult(.success((account, session)))
@@ -142,6 +147,24 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
         }
     }
     
+    /// Signs in, provisioning a new anisette identity when Apple refuses the current one.
+    // Needs proper testing on device with both on-device and remote anisette.
+    private func signInReplacingRefusedIdentity(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
+        var resets = 0
+        while true {
+            do {
+                return try await self.signIn(appleID: appleID, password: password)
+            } catch ALTServerError.underlyingError(code: Self.anisetteIdentityRefusedCode, message: _)
+                where resets < Self.maxAnisetteIdentityResets
+            {
+                if self.isCancelled { throw OperationError.cancelled }
+                resets += 1
+                self.debugLog("[SignInOperation] Apple refused the anisette identity, trying a new one (\(resets)/\(Self.maxAnisetteIdentityResets))...")
+                AnisetteConfigManager.shared.resetIdentity()
+            }
+        }
+    }
+
     private func signIn(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
         self.appleIDEmailAddress = appleID
         

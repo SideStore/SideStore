@@ -71,6 +71,14 @@ public actor AnisetteConfigManager {
         return generated
     }
     
+    /// Forgets the provisioned identity. adi.pb is only valid for the identifier it was provisioned
+    /// with, so both are cleared: the next fetch provisions a new device.
+    public nonisolated func resetIdentity() {
+        anisetteAdiBlob = nil
+        anisetteIdentifier = nil
+        AnisetteDataManager.shared.clearCache()
+    }
+
     private nonisolated var configFileURL: URL {
         let libraryDirectory = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
         return libraryDirectory.appendingPathComponent("anisette-config.json")
