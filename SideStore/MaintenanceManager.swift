@@ -132,7 +132,9 @@ private extension MaintenanceManager {
         await context.perform {
             let fetchRequest: NSFetchRequest<InstalledApp> = InstalledApp.fetchRequest()
             let installedApps = (try? context.fetch(fetchRequest)) ?? []
-            let appsByBundleID = Dictionary(installedApps.map { ($0.resignedBundleIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
+            let appsByResignedBundleID = Dictionary(installedApps.map { ($0.resignedBundleIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
+            // Older versions named these directories after the original bundle identifier
+            let appsByBundleID = Dictionary(installedApps.map { ($0.bundleIdentifier, $0) }, uniquingKeysWith: { first, _ in first })
 
             var didMutate = false
             let appsDir = InstalledApp.appsDirectoryURL
@@ -166,7 +168,11 @@ private extension MaintenanceManager {
                     }
 
                     let bundleID = directory.lastPathComponent
-                    if let app = appsByBundleID[bundleID] {
+                    if let app = appsByResignedBundleID[bundleID] {
+                        app.appBundleFingerprint = signature
+                        didMutate = true
+                    } else if let app = appsByBundleID[bundleID], app.appBundleFingerprint == nil {
+                        // Without a fingerprint the payload is pruned as unused, and the app can't be refreshed
                         app.appBundleFingerprint = signature
                         didMutate = true
                     }
