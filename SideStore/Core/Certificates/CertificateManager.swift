@@ -301,7 +301,7 @@ public final class CertificateManager: @unchecked Sendable {
                 }
             }
 
-            if signableCert != nil || serialNumber.isEmpty {
+            if serialNumber.isEmpty || signableCert?.serialNumber.lowercased() == serialNumber.lowercased() {
                 debugLog("[CertificateManager] getSignableCertificate: Returning certificate (serial: '\(signableCert?.serialNumber ?? "nil")', targetSerial: '\(serialNumber)').")
                 return signableCert
             }
