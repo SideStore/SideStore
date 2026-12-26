@@ -8,12 +8,19 @@
 
 import Foundation
 import QuartzCore
+import os.log
 
 public class FileOutputStream: OutputStream {
     public var fileHandleProvider: (() -> FileHandle?)?
     public var fileExistsProvider: (() -> Bool)?
     
-    private var fileHandle: FileHandle?
+    // ConsoleLogger serializes writes. Recalculate the budget whenever a file is
+    // opened, including after a failed write that may already have written bytes.
+    private static let fileSizeLimit: UInt64 = 5 * 1024 * 1024
+    private var remainingBytes: Int?
+    private var fileHandle: FileHandle? {
+        didSet { remainingBytes = nil }
+    }
     private var lastFailureTime: Date?
     private var lastExistsCheckTime: Double = 0
     
@@ -39,7 +46,7 @@ public class FileOutputStream: OutputStream {
             
             guard let fileHandle = self.fileHandle else { return }
             
-            try fileHandle.write(contentsOf: data)
+            try appendWithinLimit(data, to: fileHandle)
             
             // A successful write resets the failure cooldown
             lastFailureTime = nil
@@ -49,7 +56,7 @@ public class FileOutputStream: OutputStream {
             let now = Date()
             if let lastFail = lastFailureTime, now.timeIntervalSince(lastFail) < 10.0 {
                 // Within 10-second cooldown window, skip retry
-                self.logErrorToStderr("FileOutputStream: Write failed. Cooldown active. Skipping recreation.")
+                self.logWriteError("FileOutputStream: Write failed. Cooldown active. Skipping recreation.")
                 return
             }
             
@@ -59,19 +66,34 @@ public class FileOutputStream: OutputStream {
                 lastFailureTime = nil
                 
                 do {
-                    try newHandle.write(contentsOf: data)
+                    try appendWithinLimit(data, to: newHandle)
                 } catch {
                     self.fileHandle = nil
                     lastFailureTime = Date() // Record failing point
-                    self.logErrorToStderr("FileOutputStream: Re-created file handle but writing still failed: \(error.localizedDescription)")
+                    self.logWriteError("FileOutputStream: Re-created file handle but writing still failed: \(error.localizedDescription)")
                 }
             } else {
                 lastFailureTime = Date() // Record failing point
-                self.logErrorToStderr("FileOutputStream: Failed to re-create file handle via provider.")
+                self.logWriteError("FileOutputStream: Failed to re-create file handle via provider.")
             }
         }
     }
     
+    private func appendWithinLimit(_ data: Data, to handle: FileHandle) throws {
+        if remainingBytes == nil {
+            let size = try handle.seekToEnd()
+            remainingBytes = Int(Self.fileSizeLimit - min(size, Self.fileSizeLimit))
+        }
+        guard let remaining = remainingBytes, remaining > 0 else { return }
+
+        let chunk = data.prefix(remaining)
+        try handle.write(contentsOf: chunk)
+        remainingBytes = remaining - chunk.count
+        if remainingBytes == 0 {
+            os_log("Console log size limit reached. Pausing file output until a new log opens.", type: .info)
+        }
+    }
+
     private func ensureFileHandle() throws {
         if fileHandle == nil {
             let now = Date()
@@ -89,15 +111,10 @@ public class FileOutputStream: OutputStream {
         }
     }
     
-    private func logErrorToStderr(_ message: String) {
-        let errorMsg = message + "\n"
-        if let errorData = errorMsg.data(using: .utf8) {
-            errorData.withUnsafeBytes { rawBuffer in
-                if let base = rawBuffer.baseAddress {
-                    _ = Darwin.write(STDERR_FILENO, base, errorData.count)
-                }
-            }
-        }
+    private func logWriteError(_ message: String) {
+        // ConsoleLogger captures stderr, so reporting a disk error there feeds it
+        // back into this same writer.
+        os_log("%{private}@", type: .error, message)
     }
     
     public func flush() {
