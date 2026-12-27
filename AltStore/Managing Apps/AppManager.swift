@@ -128,7 +128,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
         }
     }
 
-    private func scheduleExpirationWarning(for altStoreApp: InstalledApp?, in context: NSManagedObjectContext) async {
+    func scheduleExpirationWarning(for altStoreApp: InstalledApp?, in context: NSManagedObjectContext) async {
         #if !targetEnvironment(simulator)
         guard let altStoreApp else { return }
         do {

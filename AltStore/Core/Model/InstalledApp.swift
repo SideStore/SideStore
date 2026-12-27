@@ -314,6 +314,21 @@ public extension InstalledApp
         self.expirationDate = provisioningProfile.expirationDate
     }
     
+    // update app and extn
+    func update(provisioningProfiles: [String: ALTProvisioningProfile])
+    {
+        if let provisioningProfile = provisioningProfiles.values.first
+        {
+            self.update(provisioningProfile: provisioningProfile)
+        }
+        
+        for installedExtension in self.appExtensions
+        {
+            guard let provisioningProfile = provisioningProfiles[installedExtension.bundleIdentifier] else { continue }
+            installedExtension.update(provisioningProfile: provisioningProfile)
+        }
+    }
+    
     func loadIcon() async throws -> UIImage?
     {
         if self.bundleIdentifier == StoreApp.altstoreAppID,
