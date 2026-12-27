@@ -180,10 +180,11 @@ private extension AuthenticationViewController
                     self.signInButton.isIndicatingActivity = false
                 }
 
-            case .failure(let error as NSError):
+            case .failure(let error):
                 debugLog("AuthenticationViewController: Authentication failed with error: \(error)")
                 DispatchQueue.main.async {
-                    let error = error.withLocalizedTitle(NSLocalizedString("Failed to Sign In", comment: ""))
+                    let displayedError = Self.errorForPresentation(error)
+                    let error = displayedError.withLocalizedTitle(NSLocalizedString("Failed to Sign In", comment: ""))
                     let toastView = ToastView(error: error)
                     toastView.show(in: self)
                     toastView.backgroundColor = .white
@@ -218,6 +219,128 @@ private extension AuthenticationViewController
     {
         self.dismiss(animated: true) { [weak self] in
             self?.completionHandler?(nil)
+        }
+    }
+
+    nonisolated private static func errorForPresentation(_ error: Error) -> NSError
+    {
+        guard case let ServerError.invalidResponseFormat(responseBody) = error else {
+            return error as NSError
+        }
+
+        let response = responseBody.lowercased()
+
+        // Inspect only title/h1 so status digits in the page body are not mistaken for the response status.
+        let heading = Self.headingText(in: response)
+        let isHTMLResponse = response.contains("<html") || response.contains("<title") || response.contains("<!doctype html") || !heading.isEmpty
+
+        let statusCode: Int?
+        if heading.isEmpty
+        {
+            // Plain-text responses have no element to narrow the search to.
+            statusCode = isHTMLResponse ? nil : Self.knownStatus(in: response)
+        }
+        else
+        {
+            statusCode = Self.httpStatus(in: heading) ?? Self.knownStatus(in: heading)
+        }
+
+        if let statusCode = statusCode
+        {
+            return NSError(
+                domain: "SideStore.Authentication",
+                code: statusCode,
+                userInfo: [NSLocalizedDescriptionKey: Self.message(forStatus: statusCode)]
+            )
+        }
+
+        if isHTMLResponse
+        {
+            let message = NSLocalizedString("Apple's authentication servers returned an unexpected error page. Please try again in a few minutes.", comment: "")
+            return NSError(
+                domain: "SideStore.Authentication",
+                code: 500,
+                userInfo: [NSLocalizedDescriptionKey: message]
+            )
+        }
+
+        return error as NSError
+    }
+
+    nonisolated private static func headingText(in response: String) -> String
+    {
+        let tags = ["title", "h1"]
+        let options: NSRegularExpression.Options = [.caseInsensitive, .dotMatchesLineSeparators]
+        let range = NSRange(response.startIndex..<response.endIndex, in: response)
+        var fragments: [String] = []
+
+        for tag in tags
+        {
+            let pattern = "<\(tag)\\b[^>]*>(.*?)</\(tag)>"
+            guard let expression = try? NSRegularExpression(pattern: pattern, options: options) else { continue }
+
+            for match in expression.matches(in: response, options: [], range: range)
+            {
+                guard let textRange = Range(match.range(at: 1), in: response) else { continue }
+                let text = String(response[textRange]).replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+                fragments.append(text)
+            }
+        }
+
+        return fragments.joined(separator: " ").lowercased()
+    }
+
+    nonisolated private static func httpStatus(in text: String) -> Int?
+    {
+        let pattern = "(?<![0-9])5[0-9]{2}(?![0-9])"
+        guard let range = text.range(of: pattern, options: .regularExpression) else { return nil }
+        return Int(String(text[range]))
+    }
+
+    nonisolated private static func knownStatus(in text: String) -> Int?
+    {
+        if text.contains("service temporarily unavailable") || text.contains("service unavailable")
+        {
+            return 503
+        }
+
+        if text.contains("bad gateway")
+        {
+            return 502
+        }
+
+        if text.contains("gateway time")
+        {
+            return 504
+        }
+
+        if text.contains("internal server error")
+        {
+            return 500
+        }
+
+        return nil
+    }
+
+    nonisolated private static func message(forStatus statusCode: Int) -> String
+    {
+        switch statusCode
+        {
+        case 500:
+            return NSLocalizedString("Apple's authentication servers encountered an internal error (HTTP 500). Please try again in a few minutes.", comment: "")
+
+        case 502:
+            return NSLocalizedString("Apple's authentication servers returned an invalid gateway response (HTTP 502). Please try again in a few minutes.", comment: "")
+
+        case 503:
+            return NSLocalizedString("Apple's authentication servers are temporarily unavailable (HTTP 503). Please try again in a few minutes.", comment: "")
+
+        case 504:
+            return NSLocalizedString("Apple's authentication servers timed out (HTTP 504). Please try again in a few minutes.", comment: "")
+
+        default:
+            let format = NSLocalizedString("Apple's authentication servers returned an error (HTTP %d). Please try again in a few minutes.", comment: "")
+            return String(format: format, statusCode)
         }
     }
 }
