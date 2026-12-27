@@ -43,19 +43,30 @@ final class InjectBatchProfilesOperation: BaseStandaloneOperation<StandaloneOper
         await CellularRefreshManager.shared.turnOffDataIfNeeded()
         for batch in self.batches {
             debugLog("[InjectBatchProfilesOperation] Installing \(batch.profiles.count) profile(s) for \(batch.bundleID)...")
-            for profileData in batch.profiles {
-                try await installProvisioningProfiles(profileData)
+            for profile in batch.profiles.values {
+                try await installProvisioningProfiles(profile.data)
             }
 
-            if let installedApp = batch.app, let dbContext = installedApp.managedObjectContext {
+            if let app = batch.app {
+                let dbContext = self.context.dbBackgroundContext
                 debugLog("[InjectBatchProfilesOperation] Updating database record for \(batch.bundleID)...")
-                try await dbContext.perform {
+                let installedApp = try await dbContext.perform {
+                    guard let installedApp = dbContext.object(with: app.objectID) as? InstalledApp else {
+                        throw OperationError.invalidParameters("Could not find installed database record for '\(batch.bundleID)'")
+                    }
+                    installedApp.update(provisioningProfiles: batch.profiles)
                     if let certStatus = batch.certStatus {
                         installedApp.certificateStatus = certStatus
                     }
                     if dbContext.hasChanges {
                         try dbContext.save()
                     }
+                    return installedApp
+                }
+
+                await WidgetDataManager.publishCurrentInstalledApps(in: dbContext)
+                if batch.bundleID == StoreApp.altstoreAppID {
+                    await AppManager.shared.scheduleExpirationWarning(for: installedApp, in: dbContext)
                 }
             }
 
