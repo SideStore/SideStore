@@ -180,10 +180,11 @@ private extension AuthenticationViewController
                     self.signInButton.isIndicatingActivity = false
                 }
 
-            case .failure(let error as NSError):
+            case .failure(let error):
                 debugLog("AuthenticationViewController: Authentication failed with error: \(error)")
                 DispatchQueue.main.async {
-                    let error = error.withLocalizedTitle(NSLocalizedString("Failed to Sign In", comment: ""))
+                    let displayError = Self.userFacingError(for: error)
+                    let error = displayError.withLocalizedTitle(NSLocalizedString("Failed to Sign In", comment: ""))
                     let toastView = ToastView(error: error)
                     toastView.show(in: self)
                     toastView.backgroundColor = .white
@@ -219,6 +220,38 @@ private extension AuthenticationViewController
         self.dismiss(animated: true) { [weak self] in
             self?.completionHandler?(nil)
         }
+    }
+
+    nonisolated private static func userFacingError(for error: Error) -> NSError
+    {
+        guard case let ServerError.invalidResponseFormat(rawPayload) = error else {
+            return error as NSError
+        }
+
+        let normalized = rawPayload.lowercased()
+        let isHTML = normalized.contains("<html") || normalized.contains("<title")
+
+        let statusCode: Int
+        let message: String
+
+        if normalized.contains("service temporarily unavailable") || (isHTML && normalized.contains("503")) {
+            statusCode = 503
+            message = NSLocalizedString("Apple's authentication servers are temporarily unavailable (HTTP 503). Please try again in a few minutes.", comment: "")
+        } else if normalized.contains("bad gateway") || (isHTML && normalized.contains("502")) {
+            statusCode = 502
+            message = NSLocalizedString("Apple's authentication servers returned an invalid gateway response (HTTP 502). Please try again in a few minutes.", comment: "")
+        } else if normalized.contains("gateway time") || (isHTML && normalized.contains("504")) {
+            statusCode = 504
+            message = NSLocalizedString("Apple's authentication servers timed out (HTTP 504). Please try again in a few minutes.", comment: "")
+        } else {
+            return error as NSError
+        }
+
+        return NSError(
+            domain: "SideStore.Authentication",
+            code: statusCode,
+            userInfo: [NSLocalizedDescriptionKey: message]
+        )
     }
 }
 
