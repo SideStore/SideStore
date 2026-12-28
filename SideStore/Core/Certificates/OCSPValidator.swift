@@ -71,7 +71,7 @@ public struct OCSPValidator {
     //       so we still check that first just in case our live reporting wasn't good.
     public static func validate(_ certificate: ALTX509Certificate) async throws {
         // 1. Expiration check
-        if certificate.expiryDate <= Date() {
+        if certificate.expiryDate.isBeforeOrEqualTo(Date()) {
             debugLog("[OCSPValidator] Certificate \(certificate.serialNumber) is expired (\(certificate.expiryDate)).")
             throw OCSPValidationError.expired
         }

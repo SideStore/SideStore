@@ -402,7 +402,7 @@ public class DatabaseManager: @unchecked Sendable
         if let binaryCert = CertificateManager.shared.getSigningCertificate(at: localAppBundle.fileURL) {
             binaryCertSerial = binaryCert.serialNumber
             CertificateManager.shared.saveX509Certificate(binaryCert)
-            if binaryCert.expiryDate <= Date() {
+            if binaryCert.expiryDate.isBeforeOrEqualTo(Date()) {
                 status = .expired
             }
         }

@@ -59,10 +59,10 @@ public struct CodeSignValidator {
         }
         
         // 1. Expired Certificate / Profile
-        if runningProfile.expirationDate <= Date() {
+        if runningProfile.expirationDate.isBeforeOrEqualTo(Date()) {
             debugLog("[CodeSignValidator] Validation failed: expired (running profile is expired: \(runningProfile.expirationDate))")
             return .failure(.expired)
-        } else if runningCert.expiryDate <= Date() {
+        } else if runningCert.expiryDate.isBeforeOrEqualTo(Date()) {
             debugLog("[CodeSignValidator] Validation failed: expired (running certificate is expired: \(runningCert.expiryDate))")
             return .failure(.expired)
         }
