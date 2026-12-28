@@ -96,9 +96,11 @@ public enum AppConstants {
 
         public enum Servers {
             public static let defaultSource        = "https://servers.sidestore.io/servers.json"
-            public static let defaultServerURL     = "https://new.ani.sidestore.io"
+            public static let defaultServerURL     = "https://ani.iloader.app"
             public static let connectivityCheckURL = URL(string: "https://www.apple.com/library/test/success.html")!
             public static let builtInFallbackServers: [(name: String, address: String)] = [
+                (name: "iLoader", address: "https://ani.iloader.app"),
+                (name: "jkcoxson", address: "https://mac-ani.jkcoxson.com"),
                 (name: "SideStore (New)", address: "https://new.ani.sidestore.io"),
                 (name: "SideStore", address: "https://ani.sidestore.io"),
                 (name: "SideStore (Windows ADI)", address: "https://win.ani.sidestore.io")
@@ -111,10 +113,13 @@ public enum AppConstants {
     }
 
     public enum GrandSlam {
-        public static let service        = Constants.GrandSlam.service
-        public static let headerVersion  = Constants.GrandSlam.headerVersion
-        public static let authApp        = Constants.GrandSlam.authApp
-        public static let userAgent      = Constants.GrandSlam.userAgent
+        public static let service              = Constants.GrandSlam.service
+        public static let headerVersion        = Constants.GrandSlam.headerVersion
+        public static let authApp              = Constants.GrandSlam.authApp
+        public static let clientAppName        = Constants.GrandSlam.clientAppName
+        public static let clientBundleID       = Constants.GrandSlam.clientBundleID
+        public static let fallbackSerialNumber = Constants.GrandSlam.fallbackSerialNumber
+        public static let userAgent            = Constants.GrandSlam.userAgent
     }
 
     public enum AppleAuth {

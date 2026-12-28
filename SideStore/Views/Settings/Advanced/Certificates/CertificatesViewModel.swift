@@ -672,10 +672,10 @@ class CertificatesViewModel: ObservableObject {
     }
     
     private func isDuplicate(cert: ALTCertificate, importedSerials: [String: (hasPrivateKey: Bool, filename: String)]) -> Bool {
-        if importedSerials[cert.serialNumber] != nil {
+        if let imported = importedSerials[cert.serialNumber], imported.hasPrivateKey {
             return true
         }
-        if self.certificates.contains(where: { $0.serialNumber == cert.serialNumber }) {
+        if self.certificates.contains(where: { $0.serialNumber == cert.serialNumber && self.hasPrivateKey(for: $0) }) {
             return true
         }
         return false

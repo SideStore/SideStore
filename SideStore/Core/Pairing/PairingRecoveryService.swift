@@ -206,9 +206,10 @@ final class PairingRecoveryService: @unchecked Sendable {
             return .missing
         }
 
+        let preferred = manager.resolveStartProtocol(for: contents)
         let parsed: any PairingFile
         do {
-            parsed = try manager.parse(content: contents)
+            parsed = try manager.parse(content: contents, preferred: preferred)
         } catch {
             return .invalid(reason: error.localizedDescription)
         }

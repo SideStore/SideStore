@@ -132,6 +132,9 @@ public final class AppBootManager {
             debugLog("[AppBootManager] performBootSequence(): Minimuxer check starting")
             defer { debugLog("[AppBootManager] performBootSequence(): Minimuxer check completed") }
             
+            // adopt any freshly dropped legacy pairing file (e.g. from iLoader) before Keychain reconciliation
+            PairingFileManager.shared.migratePairingFilesIfNeeded()
+
             // restore pairing files lost from the sandbox (overwrite update / cleanup) from the Keychain mirror
             if PairingRecoveryService.shared.reconcileOnLaunch() {
                 debugLog("[AppBootManager] performBootSequence(): Pairing file restored from Keychain backup")

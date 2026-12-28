@@ -108,6 +108,20 @@ public actor AnisetteServersManager {
         }
     }
 
+    /// Ensures verified built-in fallback servers exist in the local server list without discarding custom entries.
+    @discardableResult
+    public func ensureBuiltInFallbackServers() -> [AnisetteServerItem] {
+        let existing = loadLocalServers()
+        let existingAddresses = Set(existing.map(\.address))
+        let missing = Self.makeBuiltInFallbackItems().filter { !existingAddresses.contains($0.address) }
+        guard !missing.isEmpty else { return existing }
+
+        let merged = missing + existing
+        saveLocalServers(merged)
+        debugLog("[AnisetteServersManager] Added \(missing.count) built-in fallback Anisette server(s).")
+        return merged
+    }
+
     public func saveLocalServers(_ items: [AnisetteServerItem]) {
         inMemoryServersCache = items
 
@@ -369,18 +383,29 @@ public actor AnisetteServersManager {
         var remainingRemote = remoteServers
 
         // 1. Preserve local user preferences (ordering and hidden status) for existing servers
+        //    and keep built-in fallback servers even when they are absent from the remote catalog.
+        let builtInAddresses = Set(AppConstants.Anisette.Servers.builtInFallbackServers.map(\.address))
         for local in localItems {
             if let remoteIndex = remainingRemote.firstIndex(where: { $0.address == local.address }) {
                 let remote = remainingRemote.remove(at: remoteIndex)
                 var updated = local
                 updated.name = remote.name
                 mergedItems.append(updated)
+            } else if builtInAddresses.contains(local.address) {
+                mergedItems.append(local)
             }
         }
 
         // 2. Append newly added remote servers
         for newRemote in remainingRemote {
             mergedItems.append(AnisetteServerItem(name: newRemote.name, address: newRemote.address, isHidden: false))
+        }
+
+        // 3. Ensure any missing built-in fallback servers remain available for failover
+        let mergedAddresses = Set(mergedItems.map(\.address))
+        let missingBuiltIns = Self.makeBuiltInFallbackItems().filter { !mergedAddresses.contains($0.address) }
+        if !missingBuiltIns.isEmpty {
+            mergedItems.insert(contentsOf: missingBuiltIns, at: 0)
         }
 
         saveLocalServers(mergedItems)

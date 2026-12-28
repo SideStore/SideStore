@@ -36,6 +36,10 @@ jobs:
           submodules: recursive
           fetch-depth: 0
 
+      - name: Apply SideSign Auth Patch (-20970 / -29004 / 503)
+        run: |
+          python3 scripts/apply_sidesign_patch.py
+
       - name: Select Xcode Version
         run: |
           echo "Checking available Xcode versions..."
@@ -103,6 +107,7 @@ jobs:
           RELEASE_TITLE="SideStore Build $(date +'%Y-%m-%d %H:%M:%S')"
           echo "Creating GitHub Release with tag $TAG..."
           gh release create "$TAG" SideStore.ipa \
+            --target "${{ github.sha }}" \
             --title "$RELEASE_TITLE" \
             --notes "Automated SideStore IPA build from commit ${{ github.sha }} on main branch." \
             --latest || echo "Warning: Release creation skipped or failed, IPA artifact remains available in workflow artifacts."

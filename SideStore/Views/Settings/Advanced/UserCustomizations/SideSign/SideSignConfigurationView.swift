@@ -20,6 +20,8 @@ class SideSignConfigurationViewModel: ObservableObject {
     @Published var grandSlamService: String = ""
     @Published var grandSlamHeaderVersion: String = ""
     @Published var grandSlamAuthApp: String = ""
+    @Published var grandSlamClientAppName: String = ""
+    @Published var grandSlamClientBundleID: String = ""
     @Published var grandSlamUserAgent: String = ""
 
     @Published var appleAuthAppIDKey: String = ""
@@ -50,6 +52,8 @@ class SideSignConfigurationViewModel: ObservableObject {
         grandSlamService = headers.grandSlam.service
         grandSlamHeaderVersion = headers.grandSlam.headerVersion
         grandSlamAuthApp = headers.grandSlam.authApp
+        grandSlamClientAppName = headers.grandSlam.clientAppName
+        grandSlamClientBundleID = headers.grandSlam.clientBundleID
         grandSlamUserAgent = headers.grandSlam.userAgent
 
         appleAuthAppIDKey = headers.appleAuth.appIDKey
@@ -67,7 +71,9 @@ class SideSignConfigurationViewModel: ObservableObject {
                 service: grandSlamService.isEmpty ? Constants.GrandSlam.service : grandSlamService,
                 headerVersion: grandSlamHeaderVersion.isEmpty ? Constants.GrandSlam.headerVersion : grandSlamHeaderVersion,
                 authApp: grandSlamAuthApp.isEmpty ? Constants.GrandSlam.authApp : grandSlamAuthApp,
-                userAgent: grandSlamUserAgent.isEmpty ? Constants.GrandSlam.userAgent : grandSlamUserAgent
+                userAgent: grandSlamUserAgent.isEmpty ? Constants.GrandSlam.userAgent : grandSlamUserAgent,
+                clientAppName: grandSlamClientAppName.isEmpty ? Constants.GrandSlam.clientAppName : grandSlamClientAppName,
+                clientBundleID: grandSlamClientBundleID.isEmpty ? Constants.GrandSlam.clientBundleID : grandSlamClientBundleID
             ),
             appleAuth: SideSignHeaders.AppleAuth(
                 appIDKey: appleAuthAppIDKey.isEmpty ? Constants.AppleAuth.appIDKey : appleAuthAppIDKey,
@@ -217,6 +223,24 @@ struct SideSignConfigurationView: View {
                                 headerKey: "X-Apple-App-Info",
                                 text: $viewModel.grandSlamAuthApp,
                                 placeholder: Constants.GrandSlam.authApp
+                            )
+
+                            divider
+
+                            headerFieldRow(
+                                title: "Client App Name",
+                                headerKey: "X-Apple-Client-App-Name / capp",
+                                text: $viewModel.grandSlamClientAppName,
+                                placeholder: Constants.GrandSlam.clientAppName
+                            )
+
+                            divider
+
+                            headerFieldRow(
+                                title: "Client Bundle ID",
+                                headerKey: "X-Apple-I-Client-Bundle-Id",
+                                text: $viewModel.grandSlamClientBundleID,
+                                placeholder: Constants.GrandSlam.clientBundleID
                             )
 
                             divider

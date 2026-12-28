@@ -57,7 +57,8 @@ final class PairingFileManager: NSObject {
         if let mode = persistedActiveProtocol, hasPairingFile(for: mode) {
             return true
         }
-        return false
+        // Fallback: adopt an existing pairing file on disk even if no protocol was persisted yet.
+        return hasPairingFile(for: .rppairing) || hasPairingFile(for: .lockdown)
     }
 
     nonisolated func metadata(for mode: PairingProtocol) -> PairingFileMetadata {
@@ -91,10 +92,62 @@ final class PairingFileManager: NSObject {
         if let targetPreferred, let contents = fetchPairingFile(for: targetPreferred) {
             return contents
         }
-        if let persisted = persistedActiveProtocol {
-            return fetchPairingFile(for: persisted)
+        if let persisted = persistedActiveProtocol, let contents = fetchPairingFile(for: persisted) {
+            return contents
+        }
+        // Fallback: adopt an existing pairing file placed directly (e.g., by iLoader) without recorded protocol.
+        if #available(iOS 17.4, *), hasPairingFile(for: .rppairing),
+           let contents = fetchPairingFile(for: .rppairing) {
+            debugLog("[PairingFile] Adopted existing Remote Pairing file (no protocol recorded).")
+            persistedActiveProtocol = .rppairing
+            return contents
+        }
+        if hasPairingFile(for: .lockdown), let contents = fetchPairingFile(for: .lockdown) {
+            debugLog("[PairingFile] Adopted existing Lockdown pairing file (no protocol recorded).")
+            persistedActiveProtocol = .lockdown
+            return contents
         }
         return nil
+    }
+
+    nonisolated func migratePairingFilesIfNeeded() {
+        let fileManager = FileManager.default
+        let lockdownURL = fileManager.documentsDirectory.appendingPathComponent(AppConstants.Pairing.lockdownPairingFileName)
+        let remoteURL = fileManager.documentsDirectory.appendingPathComponent(AppConstants.Pairing.remotePairingFileName)
+
+        let legacyURL = fileManager.documentsDirectory.appendingPathComponent(AppConstants.Pairing.legacyPairingFileName)
+        guard fileManager.fileExists(atPath: legacyURL.path),
+              let content = try? String(contentsOf: legacyURL), !content.isEmpty else {
+            return
+        }
+
+        let remoteRP = try? PairingFileManager.shared.parse(content: content, preferred: .rppairing)
+        let lockdown = try? PairingFileManager.shared.parse(content: content, preferred: .lockdown)
+        if let remoteRP {
+            let remoteContent = remoteRP.rawContent
+            try? remoteContent.write(to: remoteURL, atomically: true, encoding: .utf8)
+            PairingRecoveryService.shared.backup(contents: remoteContent, fileName: remoteURL.lastPathComponent)
+            debugLog("[PairingFile] Migrated remote pairing file to '\(remoteURL.path)'.")
+        }
+        if let lockdown {
+            let lockdownContent = lockdown.rawContent
+            try? lockdownContent.write(to: lockdownURL, atomically: true, encoding: .utf8)
+            PairingRecoveryService.shared.backup(contents: lockdownContent, fileName: lockdownURL.lastPathComponent)
+            debugLog("[PairingFile] Migrated lockdown pairing file to '\(lockdownURL.path)'.")
+        }
+
+        if #available(iOS 17.4, *), remoteRP != nil {
+            Self.shared.persistedActiveProtocol = .rppairing
+        } else if lockdown != nil {
+            Self.shared.persistedActiveProtocol = .lockdown
+        } else {
+            debugLog("[PairingFile] Legacy pairing file is invalid or corrupted; leaving untouched.")
+            return
+        }
+
+        try? fileManager.removeItem(at: legacyURL)
+        debugLog("[PairingFile] Removed legacy pairing file '\(legacyURL.path)'.")
+        UserDefaults.standard.isPairingReset = false
     }
     
     @discardableResult
