@@ -16,6 +16,15 @@ on:
       - 'LICENSE'
       - '.gitignore'
   workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub macOS runner label"
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -27,7 +36,7 @@ permissions:
 jobs:
   build:
     name: Build SideStore IPA
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
 
     steps:
       - name: Checkout repository
@@ -58,13 +67,27 @@ jobs:
           xcodebuild -version
 
       - name: Install Build Tools
-        env:
-          HOMEBREW_NO_AUTO_UPDATE: "1"
-          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
-          brew unlink openssl@1.1 2>/dev/null || true
-          brew install ldid xcbeautify
-          command -v ldid && command -v xcbeautify
+          mkdir -p "$HOME/.local/bin"
+          ARCH="$(uname -m)"
+          if [ "$ARCH" = "arm64" ]; then
+            LDID_ASSET="ldid_macosx_arm64"
+          else
+            LDID_ASSET="ldid_macosx_x86_64"
+          fi
+          curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/${LDID_ASSET}" \
+            -o "$HOME/.local/bin/ldid"
+          chmod +x "$HOME/.local/bin/ldid"
+
+          curl -fsSL "https://github.com/cpisciotta/xcbeautify/releases/download/3.2.1/xcbeautify-3.2.1-universal-apple-macosx.zip" \
+            -o /tmp/xcbeautify.zip
+          unzip -q -o -j /tmp/xcbeautify.zip -d "$HOME/.local/bin"
+          rm -f /tmp/xcbeautify.zip
+          chmod +x "$HOME/.local/bin/xcbeautify"
+
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ldid" 2>&1 | head -n 1 || true
+          "$HOME/.local/bin/xcbeautify" --version
 
       - name: Setup CodeSigning Config
         run: |
@@ -104,7 +127,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Publish GitHub Release
-        if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
