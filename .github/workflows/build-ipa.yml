@@ -27,7 +27,7 @@ permissions:
 jobs:
   build:
     name: Build SideStore IPA
-    runs-on: macos-15-intel
+    runs-on: macos-15
 
     steps:
       - name: Checkout repository
@@ -58,8 +58,13 @@ jobs:
           xcodebuild -version
 
       - name: Install Build Tools
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: |
+          brew unlink openssl@1.1 2>/dev/null || true
           brew install ldid xcbeautify
+          command -v ldid && command -v xcbeautify
 
       - name: Setup CodeSigning Config
         run: |
