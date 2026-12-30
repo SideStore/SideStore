@@ -214,11 +214,31 @@ class PipelineOperationContext: OperationContext
     }
 }
 
+struct PendingProfileBatch {
+    let bundleID: String
+    let profiles: [Data]
+    let app: InstalledApp?
+    let certStatus: CertificateStatus?
+}
+
 final class SharedPipelineContext: @unchecked Sendable
 {
     private let lock = NSLock()
     private var rawAppIDs: [ALTAppID]?
     private var rawAppGroups: [ALTAppGroup]?
+
+    private var rawPendingProfiles: [String: PendingProfileBatch] = [:]
+    private var rawHasInjectedProfiles: Bool = false
+
+    var pendingProfiles: [String: PendingProfileBatch] {
+        get { lock.withLock { rawPendingProfiles } }
+        set { lock.withLock { rawPendingProfiles = newValue } }
+    }
+
+    var hasInjectedProfiles: Bool {
+        get { lock.withLock { rawHasInjectedProfiles } }
+        set { lock.withLock { rawHasInjectedProfiles = newValue } }
+    }
 
     var appIDs: [ALTAppID]? {
         get { lock.withLock { rawAppIDs } }
@@ -237,20 +257,32 @@ final class SharedPipelineContext: @unchecked Sendable
     func appendAppGroup(_ appGroup: ALTAppGroup) {
         lock.withLock { rawAppGroups = (rawAppGroups ?? []) + [appGroup] }
     }
+
+    func addPendingProfileBatch(_ batch: PendingProfileBatch) {
+        lock.withLock { rawPendingProfiles[batch.bundleID] = batch }
+    }
 }
 
 class InstallAppOperationContext: PipelineOperationContext
 {
     let bundleIdentifier: String
     var customBundleIdentifier: String?
+    var customInfoPlistByBundleID: [String: [String: any Sendable]] = [:]
+    var customEntitlementsByBundleID: [String: [String: any Sendable]] = [:]
+    var isStoreUpdate: Bool = false
     var targetAppBundle: ALTApplication?
 
     var provisioningProfiles: [String: ALTProvisioningProfile]?
     var appexBundleIds: [String: String]?
     var useMainProfile = false
     var isFinished = false
+    var isCellularRefreshGroup: Bool = false
+    var groupOperationsCount: Int = 1
 
     var overrideSigningCertificate: ALTCertificate?
+    var overrideProvisioningProfile: ALTProvisioningProfile?
+    /// Set by `CustomCertificateSigner`: sign with the local .p12/.mobileprovision and skip all Apple Developer Portal steps.
+    var usesCustomCertificate: Bool = false
     let activeSigningCertificate: ALTCertificate?
 
     var targetSigningCertificate: ALTCertificate? {
@@ -260,8 +292,7 @@ class InstallAppOperationContext: PipelineOperationContext
     var targetCertStatus: CertificateStatus?
     var appendTeamID: Bool = true
 
-    let standaloneContext: StandaloneOperationContext
-    var sharedContext: SharedPipelineContext?
+    let sharedContext: SharedPipelineContext
 
     var targetBundleIdentifier: String { customBundleIdentifier ?? bundleIdentifier }
 
@@ -279,6 +310,7 @@ class InstallAppOperationContext: PipelineOperationContext
     var ipaURL: URL?
     var resignedAppBundle: ALTApplication?
     var installedApp: InstalledApp?
+    var appBundleFingerprint: String?
     var releaseTrack: ReleaseTrack?
     var additionalEntitlements: [ALTEntitlement: any Sendable] = [:]
     
@@ -304,31 +336,17 @@ class InstallAppOperationContext: PipelineOperationContext
     @AsyncManaged
     var appVersion: AppVersion?
 
-    override var error: Error? {
-        get { localError ?? standaloneContext.error }
-        set { localError = newValue
-            if standaloneContext.error == nil
-            {
-                // Assign newValue to standaloneContext.error if the latter is nil.
-                // This fixes some operations continuing even after an error has occured.
-                standaloneContext.error = newValue
-            }
-        }
-    }
-    private var localError: Error?
-
     init(
         pipelineSteps: [PipelineExecutionStep],
         bundleIdentifier: String,
-        standaloneContext: StandaloneOperationContext,
-        sharedContext: SharedPipelineContext? = nil,
+        dbBackgroundContext: NSManagedObjectContext,
+        sharedContext: SharedPipelineContext,
         handler: PipelineExecutionHandler,
         additionalEntitlements: [ALTEntitlement: any Sendable] = [:],
         activeSigningCertificate: ALTCertificate? = nil,
         overrideSigningCertificate: ALTCertificate? = nil
     ) {
         self.bundleIdentifier = bundleIdentifier
-        self.standaloneContext = standaloneContext
         self.sharedContext = sharedContext
         self.additionalEntitlements = additionalEntitlements
         self.activeSigningCertificate = activeSigningCertificate
@@ -337,8 +355,7 @@ class InstallAppOperationContext: PipelineOperationContext
             pipelineSteps: pipelineSteps,
             handler: handler,
             error: nil,
-            dbBackgroundContext: standaloneContext.dbBackgroundContext
+            dbBackgroundContext: dbBackgroundContext
         )
-        self.operationStartTime = standaloneContext.operationStartTime
     }
 }

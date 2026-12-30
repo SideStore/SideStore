@@ -39,13 +39,16 @@ public final class AppBootManager {
             try await startEMProxy()
         }
 
-        try await minimuxerStart(pairingFile, mountPath: FileManager.default.documentsDirectory.absoluteString)
+        // resolve explicitly: passing nil for a dual-credential pairing file makes minimuxer fail as "ambiguous"
+        let preferred = PairingFileManager.shared.resolveStartProtocol(for: pairingFile) ?? PairingFileManager.shared.preferredProtocol
+        debugLog("[AppBootManager] startMinimuxer(): starting with protocol \(preferred?.rawValue ?? "nil")")
+        try await minimuxerStart(pairingFile, preferred: preferred)
         
         // Validate the pairing by trying to fetch the UDID
         do {
             debugLog("[AppBootManager] startMinimuxer(): Minimuxer fetchUDID() based connection starting...")
-            let deviceUDID = try await fetchUDID()
-            debugLog("[AppBootManager] startMinimuxer(): Minimuxer fetchUDID() based connection test SUCCEEDED. UDID: \(deviceUDID ?? "nil")")
+            let deviceUDID = try await fetchUDID(forceLive: true)
+            debugLog("[AppBootManager] startMinimuxer(): Minimuxer fetchUDID() based connection test SUCCEEDED. UDID: \(deviceUDID)")
             self.needsPairingPrompt = false
         } catch {
             if case MinimuxerError.invalidPairing = error {
@@ -63,7 +66,7 @@ public final class AppBootManager {
         var isRetry = false
         while true {
             guard let selectedURL = await withCheckedContinuation({ (continuation: CheckedContinuation<URL?, Never>) in
-                PairingFileManager.shared.presentPairingFileAlert(on: vc, isRetry: isRetry) { selectedURL in
+                PairingViewController.shared.presentPairingFileAlert(on: vc, isRetry: isRetry) { selectedURL in
                     debugLog("[AppBootManager] promptForPairing: alert completed with selectedURL: \(selectedURL?.path ?? "nil")")
                     continuation.resume(returning: selectedURL)
                 }
@@ -80,11 +83,24 @@ public final class AppBootManager {
             }
             
             do {
-                try await startMinimuxer(pairingFile: pairingString)
+                try await self.startMinimuxer(pairingFile: pairingString)
                 self.needsPairingPrompt = false
                 break
             } catch {
                 debugLog("[AppBootManager] startMinimuxer failed with pairing file: \(error)")
+                let didSwitch = await PairingViewController.shared.handlePotentialProtocolMismatch(
+                    on: vc,
+                    pairingContent: pairingString
+                )
+                if didSwitch {
+                    do {
+                        try await self.startMinimuxer(pairingFile: pairingString)
+                        self.needsPairingPrompt = false
+                        break
+                    } catch {
+                        debugLog("[AppBootManager] startMinimuxer retry after protocol switch failed: \(error)")
+                    }
+                }
                 isRetry = true
             }
         }
@@ -92,16 +108,11 @@ public final class AppBootManager {
     
     public nonisolated func performBootSequence() async {
         debugLog("[AppBootManager] performBootSequence() entered")
-        defer {
-            debugLog("[AppBootManager] performBootSequence() exited")
-        }
+        defer { debugLog("[AppBootManager] performBootSequence() exited") }
         
-        // 1. Structured concurrent child task A
         async let jitCheck: Void = {
             debugLog("[AppBootManager] performBootSequence(): JIT check starting")
-            defer {
-                debugLog("[AppBootManager] performBootSequence(): JIT check completed")
-            }
+            defer { debugLog("[AppBootManager] performBootSequence(): JIT check completed") }
             if #available(iOS 17, *), !UserDefaults.standard.isSideJITServerEnabled {
                 do {
                     try await SideJITManager.shared.isSideJITServerDetected()
@@ -117,32 +128,31 @@ public final class AppBootManager {
             }
         }()
         
-        // 2. Structured concurrent child task B
         async let minimuxerCheck: Void = {
             debugLog("[AppBootManager] performBootSequence(): Minimuxer check starting")
-            defer {
-                debugLog("[AppBootManager] performBootSequence(): Minimuxer check completed")
+            defer { debugLog("[AppBootManager] performBootSequence(): Minimuxer check completed") }
+            
+            // adopt any freshly dropped legacy pairing file (e.g. from iLoader) before Keychain reconciliation
+            PairingFileManager.shared.migratePairingFilesIfNeeded()
+
+            // restore pairing files lost from the sandbox (overwrite update / cleanup) from the Keychain mirror
+            if PairingRecoveryService.shared.reconcileOnLaunch() {
+                debugLog("[AppBootManager] performBootSequence(): Pairing file restored from Keychain backup")
             }
-            #if targetEnvironment(simulator)
+            guard let pf = PairingFileManager.shared.fetchPairingFile() else {
+                #if !targetEnvironment(simulator)
+                self.needsPairingPrompt = true
+                #endif
+                return
+            }
+
             do {
-                try await self.startMinimuxer(pairingFile: "ignored-for-sim")
+                try await self.startMinimuxer(pairingFile: pf)
             } catch {
                 debugLog("[AppBootManager] Failed to start minimuxer: \(error)")
             }
-            #else
-            if let pf = PairingFileManager.shared.fetchPairingFile() {
-                do {
-                    try await self.startMinimuxer(pairingFile: pf)
-                } catch {
-                    debugLog("[AppBootManager] Failed to start minimuxer: \(error)")
-                }
-            } else {
-                self.needsPairingPrompt = true
-            }
-            #endif
         }()
         
-        // Await both concurrently (Structured Concurrency awaits them in parallel)
         _ = await (jitCheck, minimuxerCheck)
     }
 }

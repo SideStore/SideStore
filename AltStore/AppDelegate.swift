@@ -106,6 +106,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         setupCrashHandler()
         
         UNUserNotificationCenter.current().delegate = self
+        ExpirationWarningManager.shared.registerNotificationCategory()
         
         debugLog("===================================================")
         debugLog("|               App is Starting up                |")
@@ -126,11 +127,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         
         // Register default settings before doing anything else.
         UserDefaults.registerDefaults()
+        BackgroundServiceManager.ensureBackgroundServicesStarted()
         syncMinimuxerBackendFromUserDefaults()
 
         SideStoreLogging.setLogging(UserDefaults.standard.isSideStoreVerboseLoggingEnabled)
         AltSign.setLogging(UserDefaults.standard.isAltSignVerboseLoggingEnabled)
         minimuxerSetLogging(UserDefaults.standard.isMinimuxerVerboseLoggingEnabled)
+        SideSignConfigManager.shared.applyConfigToDeveloperPortal()
 
         // Override point for customization after application launch.
 //        UserDefaults.standard.setValue(true, forKey: "com.apple.CoreData.MigrationDebug")
@@ -171,6 +174,8 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         Task.detached(priority: .userInitiated) {
             do
             {
+                await MaintenanceManager.shared.performDatabaseMigrationIfNeeded()
+                
                 debugLog("Starting DatabaseManager...")
                 try await DatabaseManager.shared.start()
                 debugLog("Started DatabaseManager.")
@@ -183,11 +188,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
                 
                 if isFirstLaunch
                 {
-                    AuthManager.shared.signOut()
+                    await AuthManager.shared.signOut()
                 }
 
                 // Perform one-time maintenance tasks after database is started
-                MaintenanceManager.shared.performMaintenanceIfNeeded()
+                await MaintenanceManager.shared.performMaintenanceIfNeeded()
+                
+                // Warn when any app has less than 48 hours left (Wi-Fi only)
+                await ExpirationWarningManager.shared.evaluate()
             }
             catch
             {
@@ -200,8 +208,6 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
         SecureValueTransformer.register()        
         
-        UserDefaults.standard.preferredServerID = Bundle.main.object(forInfoDictionaryKey: Bundle.Info.serverID) as? String
-        
         #if DEBUG && targetEnvironment(simulator)
         UserDefaults.standard.isDebugModeEnabled = true
         #endif
@@ -213,6 +219,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     
     func applicationDidEnterBackground(_ application: UIApplication)
     {
+        BackgroundServiceManager.ensureBackgroundServicesStarted()
         // Make sure to update SceneDelegate.sceneDidEnterBackground() as well.
         guard let oneMonthAgo = Calendar.current.date(byAdding: .month, value: -1, to: Date()) else { return }
         
@@ -232,6 +239,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 
     func applicationWillEnterForeground(_ application: UIApplication)
     {
+        BackgroundServiceManager.ensureBackgroundServicesStarted()
         Task.detached {
             await AppManager.shared.reconcileInstalledApps()
         }
@@ -403,6 +411,7 @@ extension AppDelegate
     
     func application(_ application: UIApplication, performFetchWithCompletionHandler backgroundFetchCompletionHandler: @escaping (UIBackgroundFetchResult) -> Void)
     {
+        BackgroundServiceManager.ensureBackgroundServicesStarted()
         #if !os(tvOS)
         if UserDefaults.standard.isBackgroundRefreshEnabled && !UserDefaults.standard.presentedLaunchReminderNotification
         {
@@ -433,6 +442,7 @@ extension AppDelegate
                 do
                 {
                     try await DatabaseManager.shared.start()
+                    await ExpirationWarningManager.shared.evaluate()
                     self.performBackgroundFetch { (backgroundFetchResult) in
                         backgroundFetchCompletionHandler(backgroundFetchResult)
                     } refreshAppsCompletionHandler: { (refreshAppsResult) in
@@ -712,5 +722,12 @@ private extension AppDelegate {
 extension AppDelegate: UNUserNotificationCenterDelegate {
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification, withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void) {
         completionHandler([.banner, .sound])
+    }
+    
+    func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse, withCompletionHandler completionHandler: @escaping () -> Void) {
+        Task {
+            _ = await ExpirationWarningManager.shared.handleNotificationResponse(response)
+            completionHandler()
+        }
     }
 }

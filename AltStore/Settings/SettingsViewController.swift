@@ -77,26 +77,50 @@ extension SettingsViewController
         case sendFeedback           // row 0 - Send Feedback
         case refreshAttempts        // row 1 - View Refresh Attempts
         case refreshSideJITServer   // row 2 - SideJITServer
-        case resetPairingFile       // row 3 - Reset Pairing File
+        case pairingFileManagement  // row 3 - Pairing File Management
         case anisetteServers        // row 4 - Anisette Servers
         case connectionConfig       // row 5 - Connection Configuration
-        case developerServices      // row 6 - Developer Portal Services
-        case certificateManagement  // row 7 - Certificate Management
-        case backupAndRestore       // row 8 - Backup & Restore
-        case userCustomizations     // row 9 - User Customizations
+        case networkDiscovery       // row 6 - Network Discovery
+        case developerServices      // row 7 - Developer Portal Services
+        case profileManagement      // row 8 - Profile Management
+        case certificateManagement  // row 9 - Certificate Management
+        case backupAndRestore       // row 10 - Backup & Restore
+        case userCustomizations     // row 11 - User Customizations
+        
+        // Rows below are not part of the storyboard: their cells are created in code (see makeProgrammaticAdvancedCell).
+        // The raw values are intentionally far away from the storyboard row indices.
+        case accountPool = 100          // Multi-account management (Account Pool)
+        case pairingDiagnostics = 101   // Pairing & tunnel diagnostics
+        case customCertificate = 102    // Custom certificate (P12) signing
+        
+        var isProgrammatic: Bool { self.rawValue >= 100 }
+        
+        var title: String {
+            switch self {
+            case .accountPool: return NSLocalizedString("Account Pool (Multi-Account)", comment: "")
+            case .pairingDiagnostics: return NSLocalizedString("Pairing & Tunnel Diagnostics", comment: "")
+            case .customCertificate: return NSLocalizedString("Custom Certificate / P12", comment: "")
+            default: return ""
+            }
+        }
 
         static var allCases: [AdvancedSettingsRow] {
-            var rows: [AdvancedSettingsRow] = [.sendFeedback, .refreshAttempts, .refreshSideJITServer, .resetPairingFile]
+            var rows: [AdvancedSettingsRow] = [.sendFeedback, .refreshAttempts, .refreshSideJITServer, .pairingFileManagement]
             if !UserDefaults.standard.useOnDeviceAnisette {
                 rows.append(.anisetteServers)
             }
             rows.append(contentsOf: [
                 .connectionConfig,
+                .networkDiscovery,
                 .developerServices,
+                .profileManagement,
                 .certificateManagement,
                 .backupAndRestore,
                 .userCustomizations
             ])
+            #if !os(tvOS)
+            rows.append(contentsOf: [.accountPool, .pairingDiagnostics, .customCertificate])
+            #endif
             return rows
         }
     }
@@ -115,7 +139,9 @@ extension SettingsViewController
 
 final class SettingsViewController: UITableViewController
 {
-    private var activeTeam: Team?
+    private var activeTeam: ALTTeam?
+    private var accountStatus: AccountVerificationRow.Status = .completed
+    private var accountVerificationTask: Task<Void, Never>?
     
     private var prototypeHeaderFooterView: SettingsHeaderFooterView!
     
@@ -290,13 +316,20 @@ final class SettingsViewController: UITableViewController
         self.update()
     }
     
+    override func viewWillDisappear(_ animated: Bool)
+    {
+        super.viewWillDisappear(animated)
+        self.accountVerificationTask?.cancel()
+    }
+    
     override func prepare(for segue: UIStoryboardSegue, sender: Any?) {
-        if segue.identifier == "anisetteServers" || segue.identifier == "developerServices" || segue.identifier == "certificateManagement" || segue.identifier == "diagnostics" {
+        if segue.identifier == "anisetteServers" || segue.identifier == "developerServices" || segue.identifier == "profileManagement" || segue.identifier == "certificateManagement" || segue.identifier == "diagnostics" {
             let controller = segue.destination
             
         #if !os(tvOS)
             if segue.identifier == "anisetteServers"        || 
                 segue.identifier == "developerServices"      ||
+                segue.identifier == "profileManagement"      ||
                 segue.identifier == "certificateManagement" || 
                 segue.identifier == "diagnostics"
             {
@@ -389,20 +422,30 @@ private extension SettingsViewController
     
     func update()
     {
-        let currentActiveTeam = DatabaseManager.shared.activeTeam()
-        verboseLog("[SettingsVC] update() called. activeTeam: \(currentActiveTeam?.identifier ?? "nil"), account: \(currentActiveTeam?.account.appleID ?? "nil")")
-        
-        if let team = currentActiveTeam, AuthManager.shared.isAuthenticated
-        {
-            self.accountNameLabel.text = team.name
-            self.accountEmailLabel.text = team.account.appleID
-            self.accountTypeLabel.text = team.type.localizedDescription
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            let currentActiveTeam = try? await AuthManager.shared.getAuthenticatedTeam()
+            let appleID = AuthManager.shared.currentAppleID
+            verboseLog("[SettingsVC] update() called. activeTeam: \(currentActiveTeam?.identifier ?? "nil"), account: \(appleID ?? "nil")")
             
-            self.activeTeam = team
-        }
-        else
-        {
-            self.activeTeam = nil
+            if let team = currentActiveTeam, AuthManager.shared.isAuthenticated
+            {
+                self.accountNameLabel.text = team.name
+                self.accountEmailLabel.text = appleID
+                self.accountTypeLabel.text = team.type.localizedDescription
+                
+                self.activeTeam = team
+                self.startAccountVerification(for: team)
+            }
+            else
+            {
+                self.activeTeam = nil
+                self.accountVerificationTask?.cancel()
+                self.accountVerificationTask = nil
+                self.accountStatus = .completed
+                self.updateAccountCardRowStyles()
+            }
+            self.tableView.reloadData()
         }
         
         // AppRefreshRow
@@ -426,6 +469,44 @@ private extension SettingsViewController
         if self.isViewLoaded
         {
             self.tableView.reloadData()
+        }
+    }
+    
+    private func startAccountVerification(for team: ALTTeam)
+    {
+        self.accountVerificationTask?.cancel()
+        self.accountVerificationTask = Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            if !UserDefaults.standard.isDeviceRegistered {
+                self.accountStatus = .checking
+                self.tableView.reloadData()
+                self.updateAccountCardRowStyles()
+            }
+            let status = await AccountVerificationRow.verifyStatus(for: team)
+            if !Task.isCancelled {
+                self.accountStatus = status
+                self.tableView.reloadData()
+                self.updateAccountCardRowStyles()
+            }
+        }
+    }
+    
+    private func updateAccountCardRowStyles()
+    {
+        guard self.isViewLoaded else { return }
+        let typeIndexPath = IndexPath(row: 2, section: Section.account.rawValue)
+        if let typeCell = self.tableView.cellForRow(at: typeIndexPath) as? InsetGroupTableViewCell {
+            typeCell.style = (self.accountStatus == .completed) ? .bottom : .middle
+        }
+    }
+    
+    private func resolvePendingAccountActions()
+    {
+        guard let team = self.activeTeam else { return }
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            await AccountVerificationRow.resolvePendingActions(for: self.accountStatus, team: team, presentingViewController: self)
+            self.startAccountVerification(for: team)
         }
     }
     
@@ -570,28 +651,73 @@ private extension SettingsViewController
     func signIn()
     {
         debugLog("[SettingsVC] signIn() invoked by user action")
-        AppManager.shared.signIn(presentingViewController: self) { [weak self] (result) in
-            DispatchQueue.main.async {
-                guard let self = self else { return }
-                switch result
-                {
-                case .failure(let error) where error is CancellationError:
-                    debugLog("[SettingsVC] signIn() authentication cancelled by user")
-                    break
-                    
-                case .failure(let error):
-                    debugLog("[SettingsVC] signIn() authentication failed with error: \(error)")
-                    let toastView = ToastView(error: error)
-                    toastView.show(in: self.view)
-                    
-                case .success(let (team, _, _)):
-                    debugLog("[SettingsVC] signIn() authentication succeeded for team: \(team.name) (\(team.identifier))")
-                }
-                
-                debugLog("[SettingsVC] signIn() calling update()...")
-                self.update()
+        Task { @MainActor [weak self] in
+            guard let self = self else { return }
+            do {
+                let result = try await AuthManager.shared.signIn(presentingViewController: self)
+                debugLog("[SettingsVC] signIn() authentication succeeded for team: \(result.team.name) (\(result.team.identifier))")
+            } catch is CancellationError {
+                debugLog("[SettingsVC] signIn() authentication cancelled by user")
+            } catch {
+                debugLog("[SettingsVC] signIn() authentication failed with error: \(error)")
+                let toastView = ToastView(error: error)
+                toastView.show(in: self.view)
             }
+            
+            debugLog("[SettingsVC] signIn() calling update()...")
+            self.update()
         }
+    }
+    
+    func pushHostingController<Content: View>(_ rootView: Content, title: String)
+    {
+        let vc = UIHostingController(rootView: rootView)
+        vc.title = title
+        #if !os(tvOS)
+        let appearance = UINavigationBarAppearance()
+        appearance.configureWithDefaultBackground()
+        vc.navigationItem.scrollEdgeAppearance = appearance
+        vc.navigationItem.standardAppearance = appearance
+        #endif
+        self.navigationController?.pushViewController(vc, animated: true)
+    }
+    
+    /// Builds a row that is not present in Settings.storyboard, styled like the storyboard's inset cells.
+    private func makeProgrammaticAdvancedCell(for row: AdvancedSettingsRow, at indexPath: IndexPath) -> UITableViewCell
+    {
+        let cell = InsetGroupTableViewCell(style: .default, reuseIdentifier: nil)
+        cell.isSelectable = true
+        cell.style = (indexPath.row == AdvancedSettingsRow.allCases.count - 1) ? .bottom : .middle
+        cell.layoutMargins = UIEdgeInsets(top: 8, left: 30, bottom: 8, right: 30)
+        
+        let titleLabel = UILabel()
+        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleLabel.text = row.title
+        titleLabel.font = UIFont.boldSystemFont(ofSize: 17)
+        titleLabel.textColor = .white
+        titleLabel.numberOfLines = 1
+        titleLabel.adjustsFontSizeToFitWidth = true
+        titleLabel.minimumScaleFactor = 0.8
+        
+        let chevronConfiguration = UIImage.SymbolConfiguration(scale: .large)
+        let chevronView = UIImageView(image: UIImage(systemName: "chevron.right", withConfiguration: chevronConfiguration))
+        chevronView.translatesAutoresizingMaskIntoConstraints = false
+        chevronView.tintColor = .white
+        chevronView.contentMode = .scaleAspectFit
+        chevronView.setContentHuggingPriority(.required, for: .horizontal)
+        
+        cell.contentView.addSubview(titleLabel)
+        cell.contentView.addSubview(chevronView)
+        
+        let margins = cell.contentView.layoutMarginsGuide
+        NSLayoutConstraint.activate([
+            titleLabel.leadingAnchor.constraint(equalTo: margins.leadingAnchor),
+            titleLabel.centerYAnchor.constraint(equalTo: cell.contentView.centerYAnchor),
+            chevronView.trailingAnchor.constraint(equalTo: margins.trailingAnchor),
+            chevronView.centerYAnchor.constraint(equalTo: cell.contentView.centerYAnchor),
+            titleLabel.trailingAnchor.constraint(lessThanOrEqualTo: chevronView.leadingAnchor, constant: -8)
+        ])
+        return cell
     }
     
     @objc func signOut(_ sender: UIBarButtonItem)
@@ -609,11 +735,22 @@ private extension SettingsViewController
         
         let cancelAction = UIAlertAction(title: NSLocalizedString("Cancel", comment: ""), style: .cancel, handler: nil)
         
-        let signOutAction = UIAlertAction(title: NSLocalizedString("Sign Out", comment: ""), style: .destructive) { _ in
+        let signOutAction = UIAlertAction(title: NSLocalizedString("Sign Out", comment: ""), style: .destructive) { [weak self] _ in
             let keepCert = contentVC.isChecked
             let keepAnisette = contentVC.isKeepAnisetteChecked
-            AuthManager.shared.signOut(keepCertificate: keepCert, keepAnisetteData: keepAnisette)
-            self.update()
+            let keepAnisetteHeaders = contentVC.isKeepAnisetteHeadersChecked
+            let keepSideSignHeaders = contentVC.isKeepSideSignHeadersChecked
+            Task.detached { [weak self] in
+                await AuthManager.shared.signOut(
+                    keepCertificate: keepCert,
+                    keepAnisetteData: keepAnisette,
+                    keepAnisetteHeaders: keepAnisetteHeaders,
+                    keepSideSignHeaders: keepSideSignHeaders
+                )
+                await MainActor.run {
+                    self?.update()
+                }
+            }
         }
         
         alertController.addAction(cancelAction)
@@ -847,8 +984,7 @@ private extension SettingsViewController
     
     @IBAction func followAltStoreGitHub()
     {
-        let safariURL = URL(string: "https://github.com/SideStore")!
-        UIApplication.shared.open(safariURL, options: [:])
+        UIApplication.shared.open(AppConstants.URLs.sideStoreGitHub, options: [:])
     }
 }
 
@@ -890,14 +1026,48 @@ extension SettingsViewController
     
     override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat
     {
+        if Section.allCases[indexPath.section] == .account && indexPath.row == 3 {
+            return AccountVerificationRow.preferredHeight
+        }
         let effectiveIndexPath: IndexPath
         if Section.allCases[indexPath.section] == .advancedSettings {
             let row = AdvancedSettingsRow.allCases[indexPath.row]
+            if row.isProgrammatic { return 51 }
             effectiveIndexPath = IndexPath(row: row.rawValue, section: indexPath.section)
         } else {
             effectiveIndexPath = indexPath
         }
         return super.tableView(tableView, heightForRowAt: effectiveIndexPath)
+    }
+
+    override func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath)
+    {
+        if Section.allCases[indexPath.section] == .account {
+            if indexPath.row == 2, let insetCell = cell as? InsetGroupTableViewCell {
+                insetCell.style = (self.accountStatus == .completed) ? .bottom : .middle
+            } else if indexPath.row == 3, let actionCell = cell as? AccountVerificationRow {
+                actionCell.style = .bottom
+                actionCell.backgroundColor = .clear
+                actionCell.contentView.backgroundColor = .clear
+                actionCell.backgroundConfiguration = .clear()
+            }
+        }
+    }
+
+    override func tableView(_ tableView: UITableView, indentationLevelForRowAt indexPath: IndexPath) -> Int
+    {
+        if Section.allCases[indexPath.section] == .account && indexPath.row == 3 {
+            return 0
+        }
+        let effectiveIndexPath: IndexPath
+        if Section.allCases[indexPath.section] == .advancedSettings {
+            let row = AdvancedSettingsRow.allCases[indexPath.row]
+            if row.isProgrammatic { return 0 }
+            effectiveIndexPath = IndexPath(row: row.rawValue, section: indexPath.section)
+        } else {
+            effectiveIndexPath = indexPath
+        }
+        return super.tableView(tableView, indentationLevelForRowAt: effectiveIndexPath)
     }
     
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int
@@ -907,7 +1077,7 @@ extension SettingsViewController
         {
         case _ where isSectionHidden(section): return 0
         case .signIn: return (self.activeTeam == nil) ? 1 : 0
-        case .account: return (self.activeTeam == nil) ? 0 : 3
+        case .account: return (self.activeTeam == nil) ? 0 : (self.accountStatus == .completed ? 3 : 4)
         case .appRefresh: return AppRefreshRow.allCases.count
         case .advancedSettings: return AdvancedSettingsRow.allCases.count
         default: return super.tableView(tableView, numberOfRowsInSection: section.rawValue)
@@ -916,14 +1086,42 @@ extension SettingsViewController
     
     override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell
     {
+        if Section.allCases[indexPath.section] == .account && indexPath.row == 3 {
+            let cell = tableView.dequeueReusableCell(withIdentifier: AccountVerificationRow.reuseIdentifier) as? AccountVerificationRow
+                ?? AccountVerificationRow()
+            cell.configure(with: self.accountStatus)
+            cell.style = .bottom
+            return cell
+        }
+        
         let effectiveIndexPath: IndexPath
         if Section.allCases[indexPath.section] == .advancedSettings {
             let row = AdvancedSettingsRow.allCases[indexPath.row]
+            if row.isProgrammatic {
+                return self.makeProgrammaticAdvancedCell(for: row, at: indexPath)
+            }
             effectiveIndexPath = IndexPath(row: row.rawValue, section: indexPath.section)
         } else {
             effectiveIndexPath = indexPath
         }
         let cell = super.tableView(tableView, cellForRowAt: effectiveIndexPath)
+        
+        // The storyboard draws "User Customizations" as the last (rounded) row, but programmatic rows may follow it.
+        if Section.allCases[indexPath.section] == .advancedSettings,
+           AdvancedSettingsRow.allCases[indexPath.row] == .userCustomizations,
+           indexPath.row < AdvancedSettingsRow.allCases.count - 1,
+           let insetCell = cell as? InsetGroupTableViewCell
+        {
+            insetCell.style = .middle
+        }
+        
+        if Section.allCases[indexPath.section] == .account {
+            if indexPath.row == 2 {
+                if let insetCell = cell as? InsetGroupTableViewCell {
+                    insetCell.style = (self.accountStatus == .completed) ? .bottom : .middle
+                }
+            }
+        }
         
 
         if AppRefreshRow.AllCases().count == 1
@@ -1024,6 +1222,11 @@ extension SettingsViewController
         switch section
         {
         case .signIn: self.signIn()
+        case .account:
+            if indexPath.row == 3 {
+                tableView.deselectRow(at: indexPath, animated: true)
+                self.resolvePendingAccountActions()
+            }
         case .appRefresh:
             let row = AppRefreshRow.allCases[indexPath.row]
             switch row
@@ -1107,16 +1310,12 @@ extension SettingsViewController
                 
                 // Option 1: GitHub
                 alertController.addAction(UIAlertAction(title: "GitHub", style: .default) { _ in
-                    if let githubURL = URL(string: "https://github.com/SideStore/SideStore/issues") {
-                        self.openWebURL(githubURL, preferredTintColor: .altPrimary)
-                    }
+                    self.openWebURL(AppConstants.URLs.sideStoreIssues, preferredTintColor: .altPrimary)
                 })
                 
                 // Option 2: Discord
                 alertController.addAction(UIAlertAction(title: "Discord", style: .default) { _ in
-                    if let discordURL = URL(string: "https://discord.gg/sidestore-949183273383395328") {
-                        self.openWebURL(discordURL, preferredTintColor: .altPrimary)
-                    }
+                    self.openWebURL(AppConstants.URLs.sideStoreDiscord, preferredTintColor: .altPrimary)
                 })
                 
                 #if !os(tvOS)
@@ -1166,33 +1365,16 @@ extension SettingsViewController
                 self.navigationController?.pushViewController(vc, animated: true)
                 self.tableView.deselectRow(at: indexPath, animated: true)
                 
-            case .resetPairingFile:
-                
-                let filename = "ALTPairingFile.mobiledevicepairing"
-                
-                let fm = FileManager.default
-                
-                let documentsPath = fm.documentsDirectory.appendingPathComponent("/\(filename)")
-                let alertController = UIAlertController(
-                    title: NSLocalizedString("Are you sure to reset the pairing file?", comment: ""),
-                    message: NSLocalizedString("You can reset the pairing file when you cannot sideload apps or enable JIT. You need to restart SideStore.", comment: ""),
-                    preferredStyle: UIAlertController.Style.actionSheet)
-                
-                alertController.addAction(UIAlertAction(title: NSLocalizedString("Delete and Reset", comment: ""), style: .destructive){ _ in
-                    if fm.fileExists(atPath: documentsPath.path), let contents = try? String(contentsOf: documentsPath), !contents.isEmpty {
-                        UserDefaults.standard.isPairingReset = true
-                        try? fm.removeItem(atPath: documentsPath.path)
-                        NSLog("Pairing File Reseted")
-                    }
-                    self.tableView.deselectRow(at: indexPath, animated: true)
-                    let dialogMessage = UIAlertController(title: NSLocalizedString("Pairing File Reset", comment: ""), message: NSLocalizedString("Please restart SideStore", comment: ""), preferredStyle: .alert)
-                    self.present(dialogMessage, animated: true, completion: nil)
-                })
-                alertController.addAction(.cancel)
-                //Fix crash on iPad
-                alertController.popoverPresentationController?.sourceView = self.tableView
-                alertController.popoverPresentationController?.sourceRect = self.tableView.rectForRow(at: indexPath)
-                self.present(alertController, animated: true)
+            case .pairingFileManagement:
+                let pairingView = PairingFileManagementView()
+                let vc = UIHostingController(rootView: pairingView)
+                #if !os(tvOS)
+                let appearance = UINavigationBarAppearance()
+                appearance.configureWithDefaultBackground()
+                vc.navigationItem.scrollEdgeAppearance = appearance
+                vc.navigationItem.standardAppearance = appearance
+                #endif
+                self.navigationController?.pushViewController(vc, animated: true)
                 self.tableView.deselectRow(at: indexPath, animated: true)
                 
             case .anisetteServers:
@@ -1221,10 +1403,22 @@ extension SettingsViewController
 
                 navigationController?.pushViewController(vc, animated: true)
 
+            case .networkDiscovery:
+                let discoveryView = BonjourDiscoveryView()
+                let vc = UIHostingController(rootView: discoveryView)
+                vc.view.backgroundColor = .settingsBackground
+                vc.title = NSLocalizedString("Network Discovery", comment: "")
+                self.prepare(for: UIStoryboardSegue(identifier: "diagnostics", source: self, destination: vc), sender: nil)
+
             case .developerServices:
                 let developerServicesView = DeveloperServicesView(presentingViewController: self)
                 let vc = UIHostingController(rootView: developerServicesView)
                 self.prepare(for: UIStoryboardSegue(identifier: "developerServices", source: self, destination: vc), sender: nil)
+
+            case .profileManagement:
+                let profileManagementView = ProfileManagementView(presentingViewController: self)
+                let vc = UIHostingController(rootView: profileManagementView)
+                self.prepare(for: UIStoryboardSegue(identifier: "profileManagement", source: self, destination: vc), sender: nil)
 
             case .certificateManagement:
                 let certificateManagementView = CertificatesView(presentingViewController: self)
@@ -1244,6 +1438,15 @@ extension SettingsViewController
                 vc.view.backgroundColor = .settingsBackground
                 vc.title = NSLocalizedString("User Customizations", comment: "")
                 self.prepare(for: UIStoryboardSegue(identifier: "diagnostics", source: self, destination: vc), sender: nil)
+                
+            case .accountPool:
+                self.pushHostingController(AccountPoolView(presentingViewController: self), title: row.title)
+                
+            case .pairingDiagnostics:
+                self.pushHostingController(PairingDiagnosticsView(), title: row.title)
+                
+            case .customCertificate:
+                self.pushHostingController(CustomCertificateView(), title: row.title)
                 
             case .refreshAttempts: break
             }
@@ -1267,7 +1470,7 @@ extension SettingsViewController
             
             
         // case .account, .patreon, .display, .instructions, .macDirtyCow: break
-        case .account, .patreon, .display, .instructions, .betaTesting: break
+        case .patreon, .display, .instructions, .betaTesting: break
         }
         
         

@@ -29,6 +29,15 @@ final class VerifyCertificateOperation: BasePipelineOperation<InstallAppOperatio
         try await super.executePreconditionCheck(parentProgress: parentProgress)
         self.setProgress(10)
         
+        if self.context.usesCustomCertificate {
+            // Offline signing: there is no developer portal to compare against. CustomCertificateSigner already
+            // verified that the certificate belongs to the profile and that the profile has not expired.
+            debugLog("[VerifyCertificateOperation] Custom certificate signing active. Skipping developer portal verification.")
+            self.context.targetCertStatus = .valid(isCrossSigned: false)
+            self.setProgress(100)
+            return
+        }
+        
         let team = try await AuthManager.shared.getAuthenticatedTeam()
         
         let bundleID = self.context.targetBundleIdentifier
@@ -57,17 +66,17 @@ final class VerifyCertificateOperation: BasePipelineOperation<InstallAppOperatio
             if !willResign {
                 debugLog("[VerifyCertificateOperation] Running in verification-only mode (!willResign) for '\(appName)'...")
                 
-                guard let appBundle = self.context.targetAppBundle else {
-                    throw OperationError.invalidParameters("VerifyCertificateOperation: targetAppBundle is missing in context.")
+                guard let installedApp = self.context.installedApp else {
+                    throw OperationError.invalidParameters("VerifyCertificateOperation: installedApp is missing in context.")
                 }
-                guard let binaryCert = CertificateManager.shared.getSigningCertificate(at: appBundle.fileURL) else {
+                guard let lastSigningCert = CertificateManager.shared.getSigningCertificate(for: installedApp) else {
                     throw OperationError.invalidParameters("Could not locate signing certificate for '\(appName)'.")
                 }
                 
-                let result = await validateCertificate(binaryCert, portalCertificateSerials: portalCertificateSerials, signingCertificateSerial: signingCertificateSerial)
+                let result = await validateCertificate(lastSigningCert, portalCertificateSerials: portalCertificateSerials, signingCertificateSerial: signingCertificateSerial)
                 finalStatus = result
                 self.context.targetCertStatus = result
-                try processValidationResult(result, description: "Target bundle binary certificate", appName: appName)
+                try processValidationResult(result, description: "Target bundle binary certificate", appName: appName, team: team)
                 
             } else {
                 // resigning branch
@@ -81,7 +90,7 @@ final class VerifyCertificateOperation: BasePipelineOperation<InstallAppOperatio
                 let result = await validateCertificate(target.x509, portalCertificateSerials: portalCertificateSerials, signingCertificateSerial: signingCertificateSerial)
                 finalStatus = result
                 self.context.targetCertStatus = result
-                try processValidationResult(result, description: "Target signing certificate", appName: appName)
+                try processValidationResult(result, description: "Target signing certificate", appName: appName, team: team)
             }
             
             await self.persistStateIfChanged(bundleID: bundleID, status: finalStatus, initialStatus: initialStatus)
@@ -164,14 +173,13 @@ final class VerifyCertificateOperation: BasePipelineOperation<InstallAppOperatio
         }
     }
     
-    private func processValidationResult(_ result: CertificateStatus, description: String, appName: String) throws {
+    private func processValidationResult(_ result: CertificateStatus, description: String, appName: String, team: ALTTeam) throws {
         // Check if there is a team ID mismatch with the active certificate
         var activeTeamID: String? = nil
         var isCustomCertActive = false
         
-        if let team = AuthManager.shared.team {
-            if let activeCert = CertificateManager.shared.activeCertificate?.certificate,
-               let data = activeCert.data {
+        if let activeCert = CertificateManager.shared.activeCertificate?.certificate,
+           let data = activeCert.data {
                 let details = parseCertificate(derData: data)
                 let belongsToAuthenticatedTeam = details.subject.contains(team.identifier) || details.issuer.contains(team.identifier)
                 if !belongsToAuthenticatedTeam {
@@ -183,7 +191,6 @@ final class VerifyCertificateOperation: BasePipelineOperation<InstallAppOperatio
                     }
                 }
             }
-        }
         
         switch result {
         case .valid(let isCrossSigned):

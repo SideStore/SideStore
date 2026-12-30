@@ -23,25 +23,25 @@ public struct AnisetteServerItem: Codable, Identifiable, Hashable {
 
 public actor AnisetteServersManager {
     public static let shared = AnisetteServersManager()
-    public static let defaultSource = "https://servers.sidestore.io/servers.json"
+    public static let defaultSource = AppConstants.Anisette.Servers.defaultSource
 
     private var inMemoryServersCache: [AnisetteServerItem]?
     private var isSyncing: Bool = false
 
     private let userFacingFileURL: URL = {
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first!
+        let docs = FileManager.default.documentsDirectory
         return docs.appendingPathComponent("anisette-servers.json")
     }()
 
     private let privateBackupFileURL: URL = {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let appSupport = FileManager.default.applicationSupportDirectory
         let dir = appSupport.appendingPathComponent("SideStore", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("anisette-servers-backup.json")
     }()
 
     private let rawImportedBackupFileURL: URL = {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let appSupport = FileManager.default.applicationSupportDirectory
         let dir = appSupport.appendingPathComponent("SideStore", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir.appendingPathComponent("raw-imported-backup.json")
@@ -72,7 +72,10 @@ public actor AnisetteServersManager {
 
         guard fileManager.fileExists(atPath: targetURL.path),
               let data = try? Data(contentsOf: targetURL) else {
-            return []
+            let fallbackItems = Self.makeBuiltInFallbackItems()
+            saveLocalServers(fallbackItems)
+            debugLog("[AnisetteServersManager] Seeded built-in fallback Anisette servers (\(fallbackItems.count) entries).")
+            return fallbackItems
         }
 
         let decoder = Foundation.JSONDecoder()
@@ -89,8 +92,34 @@ public actor AnisetteServersManager {
             }
         }
 
+        if items.isEmpty {
+            let fallbackItems = Self.makeBuiltInFallbackItems()
+            saveLocalServers(fallbackItems)
+            return fallbackItems
+        }
+
         inMemoryServersCache = items
         return items
+    }
+
+    private static func makeBuiltInFallbackItems() -> [AnisetteServerItem] {
+        AppConstants.Anisette.Servers.builtInFallbackServers.map {
+            AnisetteServerItem(name: $0.name, address: $0.address, isHidden: false)
+        }
+    }
+
+    /// Ensures verified built-in fallback servers exist in the local server list without discarding custom entries.
+    @discardableResult
+    public func ensureBuiltInFallbackServers() -> [AnisetteServerItem] {
+        let existing = loadLocalServers()
+        let existingAddresses = Set(existing.map(\.address))
+        let missing = Self.makeBuiltInFallbackItems().filter { !existingAddresses.contains($0.address) }
+        guard !missing.isEmpty else { return existing }
+
+        let merged = missing + existing
+        saveLocalServers(merged)
+        debugLog("[AnisetteServersManager] Added \(missing.count) built-in fallback Anisette server(s).")
+        return merged
     }
 
     public func saveLocalServers(_ items: [AnisetteServerItem]) {
@@ -314,7 +343,7 @@ public actor AnisetteServersManager {
     }
 
     public func isPublicInternetAvailable() async -> Bool {
-        guard let url = URL(string: "https://www.apple.com/library/test/success.html") else { return true }
+        let url = AppConstants.Anisette.Servers.connectivityCheckURL
         var request = URLRequest(url: url)
         request.timeoutInterval = 3.0
         request.httpMethod = "HEAD"
@@ -354,18 +383,29 @@ public actor AnisetteServersManager {
         var remainingRemote = remoteServers
 
         // 1. Preserve local user preferences (ordering and hidden status) for existing servers
+        //    and keep built-in fallback servers even when they are absent from the remote catalog.
+        let builtInAddresses = Set(AppConstants.Anisette.Servers.builtInFallbackServers.map(\.address))
         for local in localItems {
             if let remoteIndex = remainingRemote.firstIndex(where: { $0.address == local.address }) {
                 let remote = remainingRemote.remove(at: remoteIndex)
                 var updated = local
                 updated.name = remote.name
                 mergedItems.append(updated)
+            } else if builtInAddresses.contains(local.address) {
+                mergedItems.append(local)
             }
         }
 
         // 2. Append newly added remote servers
         for newRemote in remainingRemote {
             mergedItems.append(AnisetteServerItem(name: newRemote.name, address: newRemote.address, isHidden: false))
+        }
+
+        // 3. Ensure any missing built-in fallback servers remain available for failover
+        let mergedAddresses = Set(mergedItems.map(\.address))
+        let missingBuiltIns = Self.makeBuiltInFallbackItems().filter { !mergedAddresses.contains($0.address) }
+        if !missingBuiltIns.isEmpty {
+            mergedItems.insert(contentsOf: missingBuiltIns, at: 0)
         }
 
         saveLocalServers(mergedItems)

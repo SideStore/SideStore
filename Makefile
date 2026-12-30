@@ -1,7 +1,7 @@
 default: build			# default target for the "make" command
 
 SHELL := /bin/bash
-.PHONY: help ios update tvos
+.PHONY: help ios update tvos build fakesign ipa fakesign-apps fakesign-sidebackup clean-build
 
 RUBY := $(shell command -v ruby 2>/dev/null)
 HOMEBREW := $(shell command -v brew 2>/dev/null)
@@ -192,6 +192,7 @@ endif
 build:
 	@echo ">>>>>>>>> BUILD_CONFIG is set to '$(BUILD_CONFIG)', Building for $(BUILD_CONFIG) mode! <<<<<<<<<<"
 	@echo ""
+	@if [ -f Dependencies/SideSign/Package.swift ]; then python3 scripts/apply_sidesign_patch.py; fi
 	@xcodebuild archive -archivePath ./SideStore \
 		$(COMMON_BUILD_SETTINGS)
 

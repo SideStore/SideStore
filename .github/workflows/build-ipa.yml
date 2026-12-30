@@ -1,0 +1,141 @@
+name: Build and Package SideStore IPA
+
+on:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+  pull_request:
+    branches:
+      - main
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub macOS runner label"
+        type: choice
+        default: macos-15-intel
+        options:
+          - macos-15-intel
+          - macos-15
+          - macos-26
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build SideStore IPA
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Apply SideSign Auth Patch (-20970 / -29004 / 503)
+        run: |
+          python3 scripts/apply_sidesign_patch.py
+
+      - name: Select Xcode Version
+        run: |
+          echo "Checking available Xcode versions..."
+          ls -d /Applications/Xcode* || true
+          if [ -d "/Applications/Xcode_26.2.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_26.2.app
+          elif [ -d "/Applications/Xcode_26.3.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_26.3.app
+          elif [ -d "/Applications/Xcode_26.0.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_26.0.app
+          elif [ -d "/Applications/Xcode_16.4.app" ]; then
+            sudo xcode-select -s /Applications/Xcode_16.4.app
+          elif [ -d "/Applications/Xcode.app" ]; then
+            sudo xcode-select -s /Applications/Xcode.app
+          fi
+          xcodebuild -version
+
+      - name: Install Build Tools
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          ARCH="$(uname -m)"
+          if [ "$ARCH" = "arm64" ]; then
+            LDID_ASSET="ldid_macosx_arm64"
+          else
+            LDID_ASSET="ldid_macosx_x86_64"
+          fi
+          curl -fsSL "https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus8/${LDID_ASSET}" \
+            -o "$HOME/.local/bin/ldid"
+          chmod +x "$HOME/.local/bin/ldid"
+
+          curl -fsSL "https://github.com/cpisciotta/xcbeautify/releases/download/3.2.1/xcbeautify-3.2.1-universal-apple-macosx.zip" \
+            -o /tmp/xcbeautify.zip
+          unzip -q -o -j /tmp/xcbeautify.zip -d "$HOME/.local/bin"
+          rm -f /tmp/xcbeautify.zip
+          chmod +x "$HOME/.local/bin/xcbeautify"
+
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/ldid" 2>&1 | head -n 1 || true
+          "$HOME/.local/bin/xcbeautify" --version
+
+      - name: Setup CodeSigning Config
+        run: |
+          if [ ! -f CodeSigning.xcconfig ]; then
+            cp CodeSigning.xcconfig.sample CodeSigning.xcconfig
+          fi
+
+      - name: Build and Package IPA
+        run: |
+          mkdir -p ci_logs
+          set -o pipefail
+          echo "Running make -B build..."
+          NSUnbufferedIO=YES make -B build 2>&1 | tee ci_logs/build.log | xcbeautify --renderer github-actions || {
+            echo "::error::Xcode build failed. Printing last 100 lines of build log:"
+            tail -n 100 ci_logs/build.log
+            exit 1
+          }
+          echo "Running make fakesign..."
+          make fakesign 2>&1 | tee -a ci_logs/build.log
+          echo "Running make ipa..."
+          make ipa 2>&1 | tee -a ci_logs/build.log
+          ls -lh SideStore.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SideStore.ipa
+          path: SideStore.ipa
+          if-no-files-found: error
+
+      - name: Upload Build Logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs
+          path: ci_logs/
+          if-no-files-found: ignore
+
+      - name: Publish GitHub Release
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="v$(date +'%Y.%m.%d-%H%M%S')"
+          RELEASE_TITLE="SideStore Build $(date +'%Y-%m-%d %H:%M:%S')"
+          echo "Creating GitHub Release with tag $TAG..."
+          gh release create "$TAG" SideStore.ipa \
+            --target "${{ github.sha }}" \
+            --title "$RELEASE_TITLE" \
+            --notes "Automated SideStore IPA build from commit ${{ github.sha }} on main branch." \
+            --latest || echo "Warning: Release creation skipped or failed, IPA artifact remains available in workflow artifacts."
