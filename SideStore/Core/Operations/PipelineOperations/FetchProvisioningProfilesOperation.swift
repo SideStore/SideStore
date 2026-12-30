@@ -10,7 +10,25 @@ import Foundation
 import SideSign
 import CoreData
 
+// A refresh must use the app selected by the caller, even if multiple installs
+// share an original bundle identifier. Never infer a new ID from a missing team.
+struct RefreshIdentity: Sendable {
+    let target: String
+    let signed: String
+    let owner: String?
+
+    func exactID(for team: String) -> String? {
+        guard !team.isEmpty, !target.isEmpty, owner == nil || owner == team else { return nil }
+        if signed == target && owner == team { return signed }
+        if signed == target + "." + team || (signed == target && signed.hasSuffix("." + team)) {
+            return signed
+        }
+        return nil
+    }
+}
+
 class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperationContext, [String: ALTProvisioningProfile]>, @unchecked Sendable {
+    var refreshIdentity: RefreshIdentity?
     
     override func execute(parentProgress: Progress?) async throws -> [String: ALTProvisioningProfile] {
         let startTime = CFAbsoluteTimeGetCurrent()
@@ -35,6 +53,9 @@ class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperat
         let appExtensions = targetAppBundle.appExtensions
 
         if let overrideProfile = self.context.overrideProvisioningProfile {
+            if let refreshIdentity, overrideProfile.bundleIdentifier != refreshIdentity.signed {
+                throw OperationError.invalidApp(reason: "Override profile does not match the installed app.")
+            }
             self.debugLog("[FetchProvisioningProfiles] Using override provisioning profile '\(overrideProfile.name)' (\(overrideProfile.uuid)) for \(effectiveBundleId)")
             var profiles = [effectiveBundleId: overrideProfile]
             if !self.context.useMainProfile, !appExtensions.isEmpty {
@@ -144,7 +165,12 @@ class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperat
                                           parentAppBundle: ALTApplication?,
                                           team: ALTTeam) async throws -> ALTProvisioningProfile {
         let parentID: String
-        if let preferredBundleID = await self.getPreferredBundleID(for: targetAppBundle, team: team) {
+        if let refreshIdentity {
+            guard let exactID = refreshIdentity.exactID(for: team.identifier) else {
+                throw OperationError.invalidApp(reason: "Refresh team or bundle ID does not match the installed app.")
+            }
+            parentID = exactID
+        } else if let preferredBundleID = await self.getPreferredBundleID(for: targetAppBundle, team: team) {
             parentID = preferredBundleID
         } else if self.context.appendTeamID {
             parentID = "\(self.context.targetBundleIdentifier).\(team.identifier)"
@@ -186,6 +212,9 @@ class FetchProvisioningProfilesOperation: BasePipelineOperation<InstallAppOperat
         verboseLog(targetAppBundle.dumpMachOInfo())
         self.debugLog("[FetchProvisioningProfiles] Fetching provisioning profile from Apple for App ID \(groupAppID.bundleIdentifier)...")
         let profile = try await DeveloperPortalProxy.shared.downloadProvisioningProfile(for: groupAppID, deviceType: DeveloperPortalProxy.currentDeviceType, team: team)
+        if refreshIdentity != nil, profile.bundleIdentifier != bundleID {
+            throw OperationError.invalidApp(reason: "Profile does not match the requested refresh identifier.")
+        }
         self.debugLog("[FetchProvisioningProfiles] Provisioning profile fetched for \(groupAppID.bundleIdentifier) (Name: \(profile.name), Expiration: \(String(describing: profile.expirationDate)))")
         return profile
     }
