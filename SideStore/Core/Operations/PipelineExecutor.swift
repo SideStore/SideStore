@@ -122,6 +122,16 @@ final class PipelineExecutor: @unchecked Sendable {
             case .fetchProvisioningProfiles:
                 loggerType = FetchProvisioningProfilesOperation.self
                 let step = try FetchProvisioningProfilesOperation(context: context)
+                if case .refresh(let app) = appOperation {
+                    let target = context.targetBundleIdentifier
+                    guard let identity = await app.managedObjectContext?.perform({
+                        RefreshIdentity(target: target, signed: app.resignedBundleIdentifier,
+                                        owner: app.team?.identifier)
+                    }) else {
+                        throw OperationError.invalidParameters("Missing installed app during refresh")
+                    }
+                    step.refreshIdentity = identity
+                }
                 let profiles = try await step.execute(parentProgress: progress)
                 context.provisioningProfiles = profiles
                 result = profiles
