@@ -9,6 +9,82 @@ import Foundation
 import AnisetteKit
 import SideSign
 
+public enum AnisetteEnvironmentPreset: String, CaseIterable, Identifiable, Sendable {
+    case macOS26Xcode26
+    case macOS27iLoader
+    case legacyMacOS1012
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .macOS26Xcode26:
+            return "macOS 26.6 / Xcode 26 (Recommended)"
+        case .macOS27iLoader:
+            return "macOS 27.2 / iLoader"
+        case .legacyMacOS1012:
+            return "Legacy macOS 10.12 (Sierra)"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .macOS26Xcode26:
+            return "MacBookPro18,3 · Mac OS X 26.6 · \(serialNumber)"
+        case .macOS27iLoader:
+            return "MacBookPro17,1 · Mac OS X 27.2.1 · \(serialNumber)"
+        case .legacyMacOS1012:
+            return "MacBookPro13,3 · Mac OS X 10.12.6 · \(serialNumber)"
+        }
+    }
+
+    public var clientInfo: String {
+        switch self {
+        case .macOS26Xcode26:
+            return AppConstants.Anisette.defaultClientInfo
+        case .macOS27iLoader:
+            return "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+        case .legacyMacOS1012:
+            return "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+        }
+    }
+
+    public var userAgent: String {
+        switch self {
+        case .macOS26Xcode26:
+            return AppConstants.Anisette.defaultUserAgent
+        case .macOS27iLoader:
+            return "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
+        case .legacyMacOS1012:
+            return "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"
+        }
+    }
+
+    public var serialNumber: String {
+        AppConstants.Anisette.defaultDeviceSerialNumber
+    }
+
+    public var xcodeVersion: String {
+        switch self {
+        case .macOS26Xcode26, .legacyMacOS1012:
+            return "26.0 (26A242)"
+        case .macOS27iLoader:
+            return "27.0 (27A5218g)"
+        }
+    }
+
+    public static func matching(clientInfo: String, userAgent: String, serialNumber: String?) -> AnisetteEnvironmentPreset? {
+        let normalizedClientInfo = AnisetteConfigManager.sanitizeClientInfo(clientInfo.trimmingCharacters(in: .whitespacesAndNewlines))
+        let normalizedUserAgent = userAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalizedSerial = AnisetteConfigManager.resolvedSerialNumber(serialNumber)
+        return allCases.first { preset in
+            preset.clientInfo == normalizedClientInfo
+                && preset.userAgent == normalizedUserAgent
+                && preset.serialNumber == normalizedSerial
+        }
+    }
+}
+
 public struct AnisetteConfig: Codable, Equatable {
     public var clientInfo: String
     public var userAgent: String
@@ -120,6 +196,12 @@ public actor AnisetteConfigManager {
         return sanitized
     }
 
+    /// Ensures ADI provisioning and GrandSlam authentication share the exact same non-zero serial number.
+    nonisolated static func resolvedSerialNumber(_ serialNumber: String?) -> String {
+        let trimmed = serialNumber?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return (trimmed.isEmpty || trimmed == "0") ? AppConstants.Anisette.defaultDeviceSerialNumber : trimmed
+    }
+
     public func loadConfig() -> AnisetteConfig {
         let ud = UserDefaults.standard
         let udClientInfo   = ud.customAnisetteClientInfo
@@ -147,7 +229,8 @@ public actor AnisetteConfigManager {
         let resolvedLocale       = (udLocale?.isEmpty == false ? udLocale : fileConfig?.customLocale)
         let resolvedTimeZone     = (udTimeZone?.isEmpty == false ? udTimeZone : fileConfig?.customTimeZone)
         let resolvedXcode        = (udXcodeVersion?.isEmpty == false ? udXcodeVersion : fileConfig?.customXcodeVersion)
-        let resolvedSerialNumber = (udSerialNumber?.isEmpty == false ? udSerialNumber : fileConfig?.customSerialNumber)
+        let rawSerialNumber      = (udSerialNumber?.isEmpty == false ? udSerialNumber : fileConfig?.customSerialNumber)
+        let resolvedSerialNumber = Self.resolvedSerialNumber(rawSerialNumber)
         let resolvedRoutingInfo  = (udRoutingInfo?.isEmpty == false ? udRoutingInfo : fileConfig?.customRoutingInfo)
 
         return AnisetteConfig(
@@ -173,7 +256,7 @@ public actor AnisetteConfigManager {
             if let customDev = config.customDeviceID, !customDev.isEmpty { $0.deviceID = customDev }
             if let loc = config.customLocale, !loc.isEmpty { $0.locale = loc }
             if let tz = config.customTimeZone, !tz.isEmpty { $0.timeZone = tz }
-            if let serial = config.customSerialNumber, !serial.isEmpty { $0.serialNumber = serial }
+            $0.serialNumber = Self.resolvedSerialNumber(config.customSerialNumber)
             if let routing = config.customRoutingInfo, !routing.isEmpty { $0.routingInfo = routing }
         }
     }
@@ -181,23 +264,54 @@ public actor AnisetteConfigManager {
     public func resolvedXcodeVersion() async -> String {
         return loadConfig().customXcodeVersion ?? "26.0 (26A242)"
     }
-    
-    public func saveConfig(_ config: AnisetteConfig) {
+
+    @discardableResult
+    public func saveConfig(_ config: AnisetteConfig, resetAdiIfIdentityChanged: Bool = false) -> Bool {
+        let previous = loadConfig()
+        var normalized = config
+        normalized.clientInfo = Self.sanitizeClientInfo(
+            config.clientInfo.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? AppConstants.Anisette.defaultClientInfo
+                : config.clientInfo.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        normalized.userAgent = config.userAgent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? AppConstants.Anisette.defaultUserAgent
+            : config.userAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+        normalized.customSerialNumber = Self.resolvedSerialNumber(config.customSerialNumber)
+
+        let identityChanged = previous.clientInfo != normalized.clientInfo
+            || previous.userAgent != normalized.userAgent
+            || Self.resolvedSerialNumber(previous.customSerialNumber) != Self.resolvedSerialNumber(normalized.customSerialNumber)
+
         let encoder = Foundation.JSONEncoder()
         encoder.outputFormatting = .prettyPrinted
-        if let data = try? encoder.encode(config) {
+        if let data = try? encoder.encode(normalized) {
             try? data.write(to: configFileURL, options: .atomic)
         }
         let ud = UserDefaults.standard
-        ud.customAnisetteClientInfo   = config.clientInfo
-        ud.customAnisetteUserAgent    = config.userAgent
-        ud.customAnisetteDeviceID     = config.customDeviceID
-        ud.customAnisetteLocalUserID  = config.customLocalUserID
-        ud.customAnisetteLocale       = config.customLocale
-        ud.customAnisetteTimeZone     = config.customTimeZone
-        ud.customAnisetteXcodeVersion = config.customXcodeVersion
-        ud.customAnisetteSerialNumber = config.customSerialNumber
-        ud.customAnisetteRoutingInfo  = config.customRoutingInfo
+        ud.customAnisetteClientInfo   = normalized.clientInfo
+        ud.customAnisetteUserAgent    = normalized.userAgent
+        ud.customAnisetteDeviceID     = normalized.customDeviceID
+        ud.customAnisetteLocalUserID  = normalized.customLocalUserID
+        ud.customAnisetteLocale       = normalized.customLocale
+        ud.customAnisetteTimeZone     = normalized.customTimeZone
+        ud.customAnisetteXcodeVersion = normalized.customXcodeVersion
+        ud.customAnisetteSerialNumber = normalized.customSerialNumber
+        ud.customAnisetteRoutingInfo  = normalized.customRoutingInfo
+
+        if resetAdiIfIdentityChanged && identityChanged {
+            anisetteAdiBlob = nil
+            AnisetteDataManager.shared.clearCache()
+            debugLog("[AnisetteConfigManager] Anisette identity headers changed; cleared cached adi.pb while keeping headers.")
+            return true
+        }
+        return false
+    }
+
+    public func clearProvisioningCache() {
+        anisetteAdiBlob = nil
+        AnisetteDataManager.shared.clearCache()
+        debugLog("[AnisetteConfigManager] Cleared cached adi.pb and in-memory Anisette cache.")
     }
     
     public func importFromFile(url: URL) throws -> AnisetteConfig {
@@ -243,8 +357,8 @@ public actor AnisetteConfigManager {
             )
         }
         
-        saveConfig(config)
-        return config
+        saveConfig(config, resetAdiIfIdentityChanged: true)
+        return loadConfig()
     }
     
     public func exportConfigData() -> Data? {
@@ -270,7 +384,8 @@ public actor AnisetteConfigManager {
 
         let config = AnisetteConfig(
             clientInfo: AppConstants.Anisette.defaultClientInfo,
-            userAgent: AppConstants.Anisette.defaultUserAgent
+            userAgent: AppConstants.Anisette.defaultUserAgent,
+            customSerialNumber: AppConstants.Anisette.defaultDeviceSerialNumber
         )
         return config
     }

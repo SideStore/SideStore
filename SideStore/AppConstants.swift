@@ -64,13 +64,13 @@ public enum AppConstants {
     public enum Anisette {
         public static let hiddenBaseDirectoryName     = ".anisette"
         public static let appSupportSubdirectory      = "SideStore"
-        public static let defaultDeviceSerialNumber   = "0"
+        public static let defaultDeviceSerialNumber   = Constants.GrandSlam.fallbackSerialNumber
         public static let defaultODAMetadataURL       = URL(string: "https://zzz.haus/oda.json")!
         public static var defaultODAMetadataURLString: String { defaultODAMetadataURL.absoluteString }
 
-        // Default headers aligned with SideStore (New) macOS CoreADI endpoint (/v3/client_info); needs proper testing across regions
-        public static let defaultClientInfo           = "<MacBookPro13,3> <Mac OS X;10.12.6;16G29> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
-        public static let defaultUserAgent            = "akd/1.0 CFNetwork/811.5.4 Darwin/16.7.0"
+        // Default headers aligned with Xcode 26 / macOS 26.6 GrandSlam identity (verified on device against -29004 / 503); needs proper testing across regions
+        public static let defaultClientInfo           = "<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
+        public static let defaultUserAgent            = "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)"
 
         public enum URLs {
             public static let grandSlamLookup = Constants.Anisette.URLs.grandSlamLookup

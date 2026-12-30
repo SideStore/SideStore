@@ -97,6 +97,23 @@ struct ConnectionConfigView: View {
                     }
                     
                     Section {
+                        localVPNPresetRow(
+                            title: "Auto (LocalDevVPN)",
+                            subtitle: "Leave Device IP empty for automatic discovery",
+                            deviceIP: ""
+                        )
+                        localVPNPresetRow(
+                            title: "Clash Mi / Loopback (\(AppConstants.Connection.defaultOverrideIP))",
+                            subtitle: "Use loopback-address \(AppConstants.Connection.defaultOverrideIP) for Clash Mi / StosVPN",
+                            deviceIP: AppConstants.Connection.defaultOverrideIP
+                        )
+                    } header: {
+                        Text("Quick Presets")
+                    } footer: {
+                        Text("Applies immediately and saves your Local VPN Device IP.")
+                    }
+
+                    Section {
                         networkConfigRow(
                             label: "Device IP",
                             text: Binding<String?>(get: { draftOverrideTunnelPeerIp }, set: { draftOverrideTunnelPeerIp = $0 ?? "" }),
@@ -345,6 +362,35 @@ struct ConnectionConfigView: View {
         showConfirmDialog = true
     }
     
+    private func applyLocalVPNPreset(deviceIP: String) {
+        draftUseLocalVPN = true
+        draftOverrideTunnelPeerIp = deviceIP
+        Task { await commitChanges() }
+    }
+
+    private func localVPNPresetRow(title: String, subtitle: String, deviceIP: String) -> some View {
+        let currentIP = draftOverrideTunnelPeerIp.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isSelected = draftUseLocalVPN && currentIP == deviceIP
+        return SButton {
+            applyLocalVPNPreset(deviceIP: deviceIP)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .foregroundColor(.primary)
+                    Text(subtitle)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                Spacer()
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                }
+            }
+        }
+    }
+
     private func dismiss() {
         presentationMode.wrappedValue.dismiss()
     }

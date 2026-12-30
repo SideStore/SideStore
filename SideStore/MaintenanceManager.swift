@@ -14,7 +14,7 @@ public final class MaintenanceManager {
     public static let shared = MaintenanceManager()
 
     // Increment this counter whenever you want to trigger another maintenance pass in future updates
-    public static let currentMaintenanceCounter = 9
+    public static let currentMaintenanceCounter = 10
 
     public static let maintenanceCounterFileName = ".maintenance_counter"
 
@@ -92,6 +92,16 @@ public final class MaintenanceManager {
                 AnisetteConfigManager.shared.resetToDefaults()
                 SideSignConfigManager.shared.resetToDefaults()
                 AnisetteDataManager.shared.clearCache()
+            case 10:
+                let currentConfig = await AnisetteConfigManager.shared.loadConfig()
+                let rawStoredSerial = UserDefaults.standard.customAnisetteSerialNumber?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let isLegacyClientInfo = currentConfig.clientInfo.contains("10.12.6")
+                let isUnsetOrZeroSerial = rawStoredSerial.isEmpty || rawStoredSerial == "0"
+                if isLegacyClientInfo || isUnsetOrZeroSerial {
+                    AnisetteConfigManager.shared.anisetteAdiBlob = nil
+                    AnisetteConfigManager.shared.resetToDefaults()
+                    AnisetteDataManager.shared.clearCache()
+                }
             default:
                 break
             }

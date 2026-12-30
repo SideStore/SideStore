@@ -32,6 +32,14 @@ class AnisetteDataViewModel: ObservableObject {
     @Published var rawEditableJSON: String = ""
     @Published var serverReturnedHeadersJSON: String = "{}"
     
+    var activePreset: AnisetteEnvironmentPreset? {
+        AnisetteEnvironmentPreset.matching(
+            clientInfo: clientInfo,
+            userAgent: userAgent,
+            serialNumber: customSerialNumber
+        )
+    }
+
     init() {
         Task {
             await loadData()
@@ -47,7 +55,7 @@ class AnisetteDataViewModel: ObservableObject {
         customLocalUserID = config.customLocalUserID ?? ""
         customLocale = config.customLocale ?? ""
         customTimeZone = config.customTimeZone ?? ""
-        customSerialNumber = config.customSerialNumber ?? ""
+        customSerialNumber = config.customSerialNumber ?? AppConstants.Anisette.defaultDeviceSerialNumber
         customRoutingInfo = config.customRoutingInfo ?? ""
         customXcodeVersion = config.customXcodeVersion ?? ""
         
@@ -79,8 +87,13 @@ class AnisetteDataViewModel: ObservableObject {
         }
     }
     
-    func save() async {
+    func applyPreset(_ preset: AnisetteEnvironmentPreset) async {
+        clientInfo = preset.clientInfo
+        userAgent = preset.userAgent
+        customSerialNumber = preset.serialNumber
+        customXcodeVersion = preset.xcodeVersion
         AnisetteConfigManager.shared.isOfflineMode = isOfflineMode
+
         let config = AnisetteConfig(
             clientInfo: clientInfo,
             userAgent: userAgent,
@@ -89,12 +102,41 @@ class AnisetteDataViewModel: ObservableObject {
             customLocale: customLocale.isEmpty ? nil : customLocale,
             customTimeZone: customTimeZone.isEmpty ? nil : customTimeZone,
             customXcodeVersion: customXcodeVersion.isEmpty ? nil : customXcodeVersion,
-            customSerialNumber: customSerialNumber.isEmpty ? nil : customSerialNumber,
+            customSerialNumber: customSerialNumber,
             customRoutingInfo: customRoutingInfo.isEmpty ? nil : customRoutingInfo
         )
-        await AnisetteConfigManager.shared.saveConfig(config)
+        let didResetAdi = await AnisetteConfigManager.shared.saveConfig(config, resetAdiIfIdentityChanged: true)
+        if !didResetAdi && AnisetteConfigManager.shared.anisetteAdiBlob != nil {
+            await AnisetteConfigManager.shared.clearProvisioningCache()
+        }
         updateRawEditableJSON()
-        showToast(text: "Saved configuration successfully.")
+        showToast(text: "Applied \(preset.title)", detailText: "Headers saved and cached adi.pb cleared.")
+    }
+
+    func save() async {
+        AnisetteConfigManager.shared.isOfflineMode = isOfflineMode
+        clientInfo = AnisetteConfigManager.sanitizeClientInfo(clientInfo.trimmingCharacters(in: .whitespacesAndNewlines))
+        userAgent = userAgent.trimmingCharacters(in: .whitespacesAndNewlines)
+        customSerialNumber = AnisetteConfigManager.resolvedSerialNumber(customSerialNumber)
+
+        let config = AnisetteConfig(
+            clientInfo: clientInfo,
+            userAgent: userAgent,
+            customDeviceID: customDeviceID.isEmpty ? nil : customDeviceID,
+            customLocalUserID: customLocalUserID.isEmpty ? nil : customLocalUserID,
+            customLocale: customLocale.isEmpty ? nil : customLocale,
+            customTimeZone: customTimeZone.isEmpty ? nil : customTimeZone,
+            customXcodeVersion: customXcodeVersion.isEmpty ? nil : customXcodeVersion,
+            customSerialNumber: customSerialNumber,
+            customRoutingInfo: customRoutingInfo.isEmpty ? nil : customRoutingInfo
+        )
+        let didResetAdi = await AnisetteConfigManager.shared.saveConfig(config, resetAdiIfIdentityChanged: true)
+        updateRawEditableJSON()
+        if didResetAdi {
+            showToast(text: "Saved & reset adi.pb", detailText: "Identity headers changed; stale adi.pb cleared automatically.")
+        } else {
+            showToast(text: "Saved configuration successfully.")
+        }
     }
     
     func saveRawJSON() async {
@@ -105,19 +147,25 @@ class AnisetteDataViewModel: ObservableObject {
         
         do {
             let config = try Foundation.JSONDecoder().decode(AnisetteConfig.self, from: data)
+            let didResetAdi = await AnisetteConfigManager.shared.saveConfig(config, resetAdiIfIdentityChanged: true)
+            let saved = await AnisetteConfigManager.shared.loadConfig()
             
-            clientInfo = config.clientInfo
-            userAgent = config.userAgent
-            customDeviceID = config.customDeviceID ?? ""
-            customLocalUserID = config.customLocalUserID ?? ""
-            customLocale = config.customLocale ?? ""
-            customTimeZone = config.customTimeZone ?? ""
-            customSerialNumber = config.customSerialNumber ?? ""
-            customRoutingInfo = config.customRoutingInfo ?? ""
-            customXcodeVersion = config.customXcodeVersion ?? ""
+            clientInfo = saved.clientInfo
+            userAgent = saved.userAgent
+            customDeviceID = saved.customDeviceID ?? ""
+            customLocalUserID = saved.customLocalUserID ?? ""
+            customLocale = saved.customLocale ?? ""
+            customTimeZone = saved.customTimeZone ?? ""
+            customSerialNumber = saved.customSerialNumber ?? AppConstants.Anisette.defaultDeviceSerialNumber
+            customRoutingInfo = saved.customRoutingInfo ?? ""
+            customXcodeVersion = saved.customXcodeVersion ?? ""
+            updateRawEditableJSON()
             
-            await AnisetteConfigManager.shared.saveConfig(config)
-            showToast(text: "JSON configuration saved successfully!")
+            if didResetAdi {
+                showToast(text: "Saved JSON & reset adi.pb", detailText: "Identity headers changed; stale adi.pb cleared automatically.")
+            } else {
+                showToast(text: "JSON configuration saved successfully!")
+            }
         } catch {
             showToast(text: "Invalid JSON Structure", error: error)
         }
@@ -131,12 +179,13 @@ class AnisetteDataViewModel: ObservableObject {
         customLocalUserID = ""
         customLocale = ""
         customTimeZone = ""
-        customSerialNumber = ""
+        customSerialNumber = config.customSerialNumber ?? AppConstants.Anisette.defaultDeviceSerialNumber
         customRoutingInfo = ""
         customXcodeVersion = ""
+        await AnisetteConfigManager.shared.clearProvisioningCache()
         updateRawEditableJSON()
-        await save()
-        showToast(text: "Reset to default configuration.")
+        _ = await AnisetteConfigManager.shared.saveConfig(config, resetAdiIfIdentityChanged: false)
+        showToast(text: "Reset to defaults & cleared adi.pb")
     }
     
     func importJSON(url: URL) async {
@@ -230,7 +279,7 @@ class AnisetteDataViewModel: ObservableObject {
         }
         
         if let val = getValue(forKeys: ["client_info", "clientInfo", "X-Mme-Client-Info"]) {
-            clientInfo = val
+            clientInfo = AnisetteConfigManager.sanitizeClientInfo(val)
         }
         if let val = getValue(forKeys: ["user_agent", "userAgent", "User-Agent"]) {
             userAgent = val
@@ -248,7 +297,9 @@ class AnisetteDataViewModel: ObservableObject {
             customTimeZone = val
         }
         if let val = getValue(forKeys: ["custom_serial_number", "customSerialNumber", "X-Apple-I-SRL-NO", "serialNumber"]) {
-            customSerialNumber = val
+            customSerialNumber = AnisetteConfigManager.resolvedSerialNumber(val)
+        } else {
+            customSerialNumber = AnisetteConfigManager.resolvedSerialNumber(customSerialNumber)
         }
         if let val = getValue(forKeys: ["custom_routing_info", "customRoutingInfo", "X-Apple-I-MD-RINFO", "routingInfo"]) {
             customRoutingInfo = val
@@ -297,6 +348,65 @@ struct AnisetteDataView: View {
                 .padding(.top, 4)
                 
                 if viewModel.viewMode == 0 {
+                    // SECTION 0: ENVIRONMENT PRESETS
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            sectionHeader("ENVIRONMENT PRESETS")
+                            Spacer()
+                            if viewModel.activePreset == nil {
+                                Text("CUSTOM")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(Color.white.opacity(0.6))
+                                    .padding(.horizontal, 16)
+                            }
+                        }
+
+                        VStack(spacing: 0) {
+                            ForEach(Array(AnisetteEnvironmentPreset.allCases.enumerated()), id: \.element.id) { index, preset in
+                                if index > 0 {
+                                    divider
+                                }
+                                SwiftUI.Button {
+                                    Task {
+                                        await viewModel.applyPreset(preset)
+                                    }
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(preset.title)
+                                                .font(.system(size: 15, weight: .bold))
+                                                .foregroundColor(.white)
+                                                .multilineTextAlignment(.leading)
+                                            Text(preset.subtitle)
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundColor(Color.white.opacity(0.55))
+                                                .multilineTextAlignment(.leading)
+                                        }
+                                        Spacer()
+                                        if viewModel.activePreset == preset {
+                                            Image(systemName: "checkmark.circle.fill")
+                                                .font(.system(size: 18, weight: .semibold))
+                                                .foregroundColor(.green)
+                                        } else {
+                                            Image(systemName: "circle")
+                                                .font(.system(size: 18, weight: .regular))
+                                                .foregroundColor(Color.white.opacity(0.3))
+                                        }
+                                    }
+                                    .padding(.horizontal, 16)
+                                    .padding(.vertical, 12)
+                                }
+                            }
+                        }
+                        .background(Color.settingsRowBackground)
+                        .cornerRadius(14)
+
+                        Text("Tap a preset to apply matching headers and automatically clear cached adi.pb.")
+                            .font(.system(size: 12))
+                            .foregroundColor(Color.white.opacity(0.55))
+                            .padding(.horizontal, 16)
+                    }
+
                     // SECTION 1: PRIMARY CLIENT HEADERS
                     VStack(alignment: .leading, spacing: 8) {
                         sectionHeader("PRIMARY CLIENT HEADERS")
