@@ -186,6 +186,7 @@ public actor AnisetteConfigManager {
             if let loc = config.customLocale, !loc.isEmpty { $0.locale = loc }
             if let tz = config.customTimeZone, !tz.isEmpty { $0.timeZone = tz }
             if let serial = config.customSerialNumber, !serial.isEmpty { $0.serialNumber = serial }
+            else { $0.serialNumber = "C02000000000" } // Mac-shaped serial: Apple since ~2026-12-20 refuses identities made with serial "0" (-29004, "possible environment mismatch"); C02000000000 measured 20/20 taken vs 0/6 with "0" (iLoader #1640, AltStore #1929)
             if let routing = config.customRoutingInfo, !routing.isEmpty { $0.routingInfo = routing }
         }
     }
