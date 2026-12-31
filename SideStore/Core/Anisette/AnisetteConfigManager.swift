@@ -110,6 +110,24 @@ public actor AnisetteConfigManager {
         }
     }
     
+    /// Apple's GSA edge rejects X-Mme-Client-Info values whose OS label is `macOS;`
+    /// (HTTP 503 since 2026-11-20, upstream issue #1745). The verified working label
+    /// is `Mac OS X;`. Sanitized on read so built-in defaults, remote-synced configs
+    /// and manual overrides all work without user edits.
+    nonisolated static func sanitizeClientInfo(_ clientInfo: String) -> String {
+        // iOS 15-compatible split & join (firstRange(of:) needs iOS 16+, and the
+        // Foundation replacingOccurrences literals were missing from the linked
+        // Xcode 27 artifact in string-table forensics, 2026-12-05):
+        // every '<macOS;' OS label becomes '<Mac OS X;' (Apple GSA 503 workaround,
+        // upstream #1745).
+        let needle = "<macOS;"
+        let parts = clientInfo.components(separatedBy: needle)
+        guard parts.count > 1 else { return clientInfo }
+        let result = parts.joined(separator: "<Mac OS X;")
+        debugLog("[AnisetteConfigManager] Sanitized client info OS label 'macOS;' -> 'Mac OS X;' (Apple GSA 503 workaround, upstream #1745).")
+        return result
+    }
+
     public func loadConfig() -> AnisetteConfig {
         let ud = UserDefaults.standard
         let udClientInfo   = ud.customAnisetteClientInfo
@@ -130,7 +148,7 @@ public actor AnisetteConfigManager {
             return config
         }()
 
-        let resolvedClientInfo   = (udClientInfo?.isEmpty == false ? udClientInfo : fileConfig?.clientInfo) ?? AppConstants.Anisette.defaultClientInfo
+        let resolvedClientInfo   = Self.sanitizeClientInfo((udClientInfo?.isEmpty == false ? udClientInfo : fileConfig?.clientInfo) ?? AppConstants.Anisette.defaultClientInfo)
         let resolvedUserAgent    = (udUserAgent?.isEmpty == false ? udUserAgent : fileConfig?.userAgent) ?? AppConstants.Anisette.defaultUserAgent
         let resolvedDeviceID     = (udDeviceID?.isEmpty == false ? udDeviceID : fileConfig?.customDeviceID)
         let resolvedLocalUserID  = (udLocalUserID?.isEmpty == false ? udLocalUserID : fileConfig?.customLocalUserID)
@@ -155,14 +173,20 @@ public actor AnisetteConfigManager {
 
     public func makeRequestHeaders() -> AnisetteRequestHeaders {
         let config = loadConfig()
+        let clientInfo = Self.sanitizeClientInfo(config.clientInfo.isEmpty ? AppConstants.Anisette.defaultClientInfo : config.clientInfo)
+        // Unconditional runtime proof of the exact client info sent to Apple, so the
+        // GSA 503 / PTM-TK 401 cascade can be diagnosed from SideStore's log
+        // (upstream #1745, #1790).
+        debugLog("[AnisetteConfigManager] Anisette request clientInfo: \(clientInfo)")
         return AnisetteRequestHeaders().with {
-            $0.clientInfo = config.clientInfo.isEmpty ? AppConstants.Anisette.defaultClientInfo : config.clientInfo
+            $0.clientInfo = clientInfo
             $0.userAgent  = config.userAgent.isEmpty ? AppConstants.Anisette.defaultUserAgent : config.userAgent
             if let customLU = config.customLocalUserID, !customLU.isEmpty { $0.localUserID = customLU }
             if let customDev = config.customDeviceID, !customDev.isEmpty { $0.deviceID = customDev }
             if let loc = config.customLocale, !loc.isEmpty { $0.locale = loc }
             if let tz = config.customTimeZone, !tz.isEmpty { $0.timeZone = tz }
             if let serial = config.customSerialNumber, !serial.isEmpty { $0.serialNumber = serial }
+            else { $0.serialNumber = "C02000000000" } // Mac-shaped serial: Apple since ~2026-12-20 refuses identities made with serial "0" (-29004, "possible environment mismatch"); C02000000000 measured 20/20 taken vs 0/6 with "0" (iLoader #1640, AltStore #1929)
             if let routing = config.customRoutingInfo, !routing.isEmpty { $0.routingInfo = routing }
         }
     }
