@@ -145,23 +145,92 @@ final class SignInOperation: BaseStandaloneOperation<StandaloneOperationContext,
     private func signIn(appleID: String, password: String) async throws -> (ALTAccount, ALTAppleAPISession) {
         self.appleIDEmailAddress = appleID
         
-        let anisetteData = try await self.getAnisetteData()
         let handler = self.signInHandler
-        
         let xcodeVersion = await AnisetteConfigManager.shared.resolvedXcodeVersion()
 
-        let (account, session) = try await AuthManager.shared.signIn(
-            appleID: appleID,
-            password: password,
-            anisetteData: anisetteData,
-            xcodeVersion: xcodeVersion,
-            accountRepairHandler: { url, message in
-                await handler.accountRepair(url: url, message: message)
-            },
-            verificationHandler: { request in
-                try await handler.verificationCode(for: request)
+        let authenticate: (ALTAnisetteData) async throws -> (ALTAccount, ALTAppleAPISession) = { anisetteData in
+            try await AuthManager.shared.signIn(
+                appleID: appleID,
+                password: password,
+                anisetteData: anisetteData,
+                xcodeVersion: xcodeVersion,
+                accountRepairHandler: { url, message in
+                    await handler.accountRepair(url: url, message: message)
+                },
+                verificationHandler: { request in
+                    try await handler.verificationCode(for: request)
+                }
+            )
+        }
+
+        let account: ALTAccount
+        let session: ALTAppleAPISession
+
+        if UserDefaults.standard.useOnDeviceAnisette {
+            // On-device Anisette has no remote server identity to rotate.
+            let anisetteData = try await self.getAnisetteData()
+            (account, session) = try await authenticate(anisetteData)
+        } else {
+            // Use SideSign's failover helper around SideStore's real authentication call.
+            let serverStrings = await AnisetteServersManager.shared.getActiveServerURLs()
+            let servers = serverStrings.compactMap(URL.init(string:))
+            guard !servers.isEmpty else {
+                throw AnisetteError.noServersConfigured
             }
-        )
+
+            let savedIdentity: (server: URL, client: SignInClient)? = {
+                guard let server = URL(string: UserDefaults.standard.menuAnisetteURL),
+                      let clientInfo = UserDefaults.standard.string(forKey: "lastSuccessfulSignInClientInfo"),
+                      let userAgent = UserDefaults.standard.string(forKey: "lastSuccessfulSignInUserAgent"),
+                      !clientInfo.isEmpty, !userAgent.isEmpty else {
+                    return nil
+                }
+                return (server, SignInClient(clientInfo: clientInfo, userAgent: userAgent))
+            }()
+
+            (account, session) = try await SignInFailover.run(
+                servers: servers,
+                saved: savedIdentity
+            ) { attempt in
+                let identifier: UUID
+                let existingBlob: Data?
+                if attempt.reusesSavedIdentity {
+                    identifier = await AnisetteConfigManager.shared.resolveDeviceIdentifier()
+                    existingBlob = AnisetteConfigManager.shared.anisetteAdiBlob.flatMap { Data(base64Encoded: $0) }
+                } else {
+                    // Do not reuse the identity rejected by Apple's sign-in.
+                    identifier = UUID()
+                    existingBlob = nil
+                }
+
+                var requestHeaders = await AnisetteConfigManager.shared.makeRequestHeaders()
+                requestHeaders.clientInfo = attempt.client.clientInfo
+                requestHeaders.userAgent = attempt.client.userAgent
+                requestHeaders.serialNumber = attempt.sendsSetUpSerial
+                    ? SignInFailover.setUpSerial
+                    : ""
+
+                let (anisetteData, newAdiBlob) = try await SideSign.AnisetteDataManager.shared.fetchAnisetteData(
+                    mode: .remote(server: attempt.server),
+                    identifier: identifier,
+                    existingAdiBlob: existingBlob,
+                    headers: requestHeaders
+                )
+
+                let result = try await authenticate(anisetteData)
+
+                // Persist only the identity that successfully authenticated.
+                AnisetteConfigManager.shared.anisetteIdentifier = identifier.uuidString
+                if let newAdiBlob {
+                    AnisetteConfigManager.shared.anisetteAdiBlob = newAdiBlob.base64EncodedString()
+                }
+                UserDefaults.standard.menuAnisetteURL = attempt.server.absoluteString
+                UserDefaults.standard.set(attempt.client.clientInfo, forKey: "lastSuccessfulSignInClientInfo")
+                UserDefaults.standard.set(attempt.client.userAgent, forKey: "lastSuccessfulSignInUserAgent")
+                return result
+            }
+        }
+
         
         AuthManager.shared.adsid = session.dsid
         AuthManager.shared.xcodeToken = session.authToken
